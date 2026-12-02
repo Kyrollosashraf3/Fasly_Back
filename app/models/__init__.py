@@ -13,6 +13,7 @@ _MODEL_MODULES = {
     "NotificationLog": "app.features.notification.models.notification_log",
     "Person": "app.features.person.models.person",
     "PushDevice": "app.features.notification.models.push_device",
+    "Role": "app.features.role.models.role",
     "SchoolClass": "app.features.school_class.models.school_class",
     "Subscription": "app.features.subscription.models.subscription",
     "Team": "app.features.team.models.team",
@@ -26,6 +27,7 @@ _MODEL_MODULES = {
     "Trip": "app.features.trip.models.trip",
     "TripAttendance": "app.features.trip_attendance.models.trip_attendance",
     "User": "app.features.user.models.user",
+    "UserAssignment": "app.features.user_assignment.models.user_assignment",
 }
 
 

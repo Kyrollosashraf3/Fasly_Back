@@ -28,6 +28,7 @@ from app.core.data.common import (
 )
 from app.features.boy.models.boy import Boy
 from app.models.enums import RoleEnum
+from app.features.person.models.person import Person
 from app.features.school_class.models.general_admin_class import GeneralAdminClass
 from app.features.school_class.models.school_class import SchoolClass
 from app.features.teacher.models.teacher import Teacher
@@ -94,10 +95,14 @@ class UserService(BaseService):
                 detail="A stage amin must link a servant - his classes hang off that row.",
             )
         self._ensure_owner_in_scope(data.teacher_id, data.boy_id)
+        self._ensure_person_in_scope(data.person_id)
         ensure_unique(self.db, User, "phone", data.phone, label="Account")
         self._ensure_owner_free(data.teacher_id, data.boy_id)
+        self._ensure_person_free(data.person_id)
 
-        church_id = self._account_church(data.church_id, data.teacher_id, data.boy_id)
+        church_id = self._account_church(
+            data.church_id, data.teacher_id, data.boy_id, data.person_id
+        )
         user = User(
             phone=data.phone,
             # no password yet = the owner sets it himself from /auth/signup
@@ -106,6 +111,7 @@ class UserService(BaseService):
             church_id=church_id,
             teacher_id=data.teacher_id,
             boy_id=data.boy_id,
+            person_id=data.person_id,
         )
         self.db.add(user)
         if data.role == RoleEnum.GENERAL_ADMIN:
@@ -196,6 +202,8 @@ class UserService(BaseService):
                 old_teacher.managed_classes = []
         if "boy_id" in fields:
             user.boy_id = fields["boy_id"]
+        if "person_id" in fields:
+            user.person_id = fields["person_id"]
         if "church_id" in fields:
             if self.user.role != RoleEnum.SUPER_ADMIN:
                 deny("Only the platform owner can move an account between churches.")
@@ -296,19 +304,31 @@ class UserService(BaseService):
             else None,
             exclude_id=user.id,
         )
+        if "person_id" in fields:
+            self._ensure_person_in_scope(fields["person_id"])
+            self._ensure_person_free(fields["person_id"], exclude_id=user.id)
 
     def _account_church(
         self,
         requested_church_id: int | None,
         teacher_id: int | None,
         boy_id: int | None,
+        person_id: int | None = None,
     ) -> int:
         """Church of a new account: an explicit id, else its owner's church."""
         person = None
-        if teacher_id is not None:
+        if person_id is not None:
+            person = self.db.get(Person, person_id)
+        elif teacher_id is not None:
             person = self.db.get(Teacher, teacher_id)
         elif boy_id is not None:
             person = self.db.get(Boy, boy_id)
+        if (
+            person is not None
+            and requested_church_id is not None
+            and person.church_id != int(requested_church_id)
+        ):
+            deny("The account and the linked person must belong to the same church.")
         return target_church_id(
             self.db, self.user, requested_church_id, person=person
         )
@@ -324,6 +344,26 @@ class UserService(BaseService):
             boy = get_or_404(self.db, Boy, boy_id, "Boy")
             ensure_my_church(self.db, self.user, boy.church_id)
             self.ensure_class(boy.class_id)
+
+    def _ensure_person_in_scope(self, person_id: int | None) -> None:
+        if person_id is None:
+            return
+        person = get_or_404(self.db, Person, person_id, "Person")
+        ensure_my_church(self.db, self.user, person.church_id)
+
+    def _ensure_person_free(
+        self, person_id: int | None, exclude_id: int | None = None
+    ) -> None:
+        if person_id is None:
+            return
+        query = self.db.query(User).filter(User.person_id == person_id)
+        if exclude_id is not None:
+            query = query.filter(User.id != exclude_id)
+        if query.first() is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="That person already has a login.",
+            )
 
     def _ensure_owner_free(
         self,

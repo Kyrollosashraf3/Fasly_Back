@@ -60,6 +60,7 @@ from app.features.team.models.team_teacher import TeamTeacher
 from app.features.teacher.models.teacher import Teacher
 from app.features.teacher_check.models.teacher_check import TeacherCheck
 from app.features.user.models.user import User
+from app.features.user_assignment.models.user_assignment import UserAssignment
 
 logger = get_logger(__name__)
 
@@ -98,8 +99,8 @@ REVIEWERS = (
 CLASS_KEEPERS = (RoleEnum.ADMIN, RoleEnum.ABONA, RoleEnum.SUPER_ADMIN)
 
 #: A class servant, a class amin and every higher church role may write the
-#: shared person directory. A boy's login gets no write access until a person
-#: row is explicitly linked to him (not done yet).
+#: shared person directory. A boy's login may edit only the person linked to
+#: him through ``users.person_id``; he still cannot add or delete rows.
 PERSON_WRITERS = (
     RoleEnum.TEACHER,
     RoleEnum.ADMIN,
@@ -107,6 +108,15 @@ PERSON_WRITERS = (
     RoleEnum.ABONA,
     RoleEnum.SUPER_ADMIN,
 )
+
+#: Roles that manage the role lookup table and user assignments.
+ASSIGNMENT_WRITERS = (
+    RoleEnum.ADMIN,
+    RoleEnum.GENERAL_ADMIN,
+    RoleEnum.ABONA,
+    RoleEnum.SUPER_ADMIN,
+)
+ROLE_WRITERS = ASSIGNMENT_WRITERS
 
 
 # ============================================================== who am I
@@ -534,24 +544,61 @@ def scope_users(db: Session, query: Query, user: User) -> Query:
 
 
 def scope_persons(db: Session, query: Query, user: User) -> Query:
-    """Shared person rows: staff only, one church, the platform owner keeps all.
-
-    A boy's login has no person row linked to it yet, so it cannot be shown
-    "his own" row - and must not be shown the whole church directory instead.
-    """
+    """Shared person rows: staff see the church, a boy sees only his own row."""
+    query = scope_church(query, Person, user)
+    if user.role == RoleEnum.USER:
+        return query.filter(Person.id == user.person_id)
     ensure_staff(user)
-    return scope_church(query, Person, user)
+    return query
 
 
 def ensure_person_writer(user: User) -> None:
-    """403 unless this login may add or edit the person directory."""
+    """403 unless this login may add to the person directory."""
     if user.role not in PERSON_WRITERS:
-        deny("تعديل بيانات الأشخاص للخادم أو أمين الفصل فأعلى.")
+        deny("إضافة بيانات الأشخاص للخادم أو أمين الفصل فأعلى.")
+
+
+def ensure_person_editor(user: User, person: Person) -> None:
+    """Staff may edit any person in scope; a boy only the row linked to him."""
+    if user.role == RoleEnum.USER and user.person_id == person.id:
+        return
+    ensure_person_writer(user)
 
 
 def ensure_person_in_scope(db: Session, user: User, person: Person) -> None:
     """404 a row from another tenant before any write is attempted."""
     ensure_my_church(db, user, person.church_id)
+
+
+def scope_assignments(db: Session, query: Query, user: User) -> Query:
+    """Assignments in the login's church and classes; staff only.
+
+    The church amin and the platform owner also see church-wide rows whose
+    ``class_id`` is NULL; a class amin only sees the classes he manages.
+    """
+    ensure_staff(user)
+    if user.role in (RoleEnum.SUPER_ADMIN, RoleEnum.ABONA):
+        return scope_church(query, UserAssignment, user)
+    return scope_classes(db, query, UserAssignment, user)
+
+
+def ensure_assignment_writer(user: User) -> None:
+    """403 unless this login may add, edit or delete assignments."""
+    if user.role not in ASSIGNMENT_WRITERS:
+        deny("إدارة التعيينات لأمين الفصل فأعلى.")
+
+
+def ensure_assignment_scope(user: User, class_id: int | None) -> None:
+    """A class amin cannot write a church-wide assignment."""
+    ensure_assignment_writer(user)
+    if class_id is None and user.role in (RoleEnum.ADMIN, RoleEnum.GENERAL_ADMIN):
+        deny("التعيين بدون فصل يحتاج أمين الكنيسة أو مالك المنصة.")
+
+
+def ensure_role_writer(user: User) -> None:
+    """403 unless this login may add, edit or delete role rows."""
+    if user.role not in ROLE_WRITERS:
+        deny("إدارة الأدوار لأمين الفصل فأعلى.")
 
 
 # ================================================================ helpers

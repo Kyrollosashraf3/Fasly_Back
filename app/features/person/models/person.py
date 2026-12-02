@@ -24,9 +24,9 @@ class Person(Base):
     """One person (boy or servant) with the shared columns of both directories.
 
     This table lives next to ``boys`` and ``teachers``; it is intentionally not
-    linked to either one and not linked to a login account. Every row belongs to
-    one church, and the phone is the one global handle - the same rule as every
-    other person lookup in the app.
+    linked to either one. A login may point at one row through
+    ``users.person_id``. Every row belongs to one church, and the phone is the
+    one global handle - the same rule as every other person lookup in the app.
     """
 
     __tablename__ = TABLE

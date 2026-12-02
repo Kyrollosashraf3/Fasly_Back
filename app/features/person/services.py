@@ -1,8 +1,9 @@
 """Shared person directory - one table for boys and servants.
 
-The new table lives next to ``boys`` and ``teachers``; it is not linked to them
-and not linked to a login account. Every question about who may read or write
-it is answered in ``app.core.data.common``.
+The table lives next to ``boys`` and ``teachers`` and is not linked to either
+of them. A login may point at one row through ``users.person_id``, which gives
+that boy read access to his row and lets him edit it. Every permission question
+is answered in ``app.core.data.common``.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from app.core.data.base import BaseService
 from app.core.data.common import (
     apply_update,
     commit,
+    ensure_person_editor,
     ensure_person_in_scope,
     ensure_person_writer,
     ensure_unique,
@@ -24,7 +26,11 @@ from app.features.person.schemas.person import PersonCreate, PersonUpdate
 
 
 class PersonService(BaseService):
-    """Read: staff in their own church. Write: servant / class amin and above."""
+    """Staff see their church; a linked boy sees himself.
+
+    Servant / class amin and above may add and delete. They may edit anyone in
+    scope; a boy may edit only the person linked to his login.
+    """
 
     def query(self) -> Query:
         return scope_persons(self.db, self.db.query(Person), self.user)
@@ -67,7 +73,7 @@ class PersonService(BaseService):
 
     def update(self, person_id: int, data: PersonUpdate) -> Person:
         person = self.get_by_id(person_id)
-        ensure_person_writer(self.user)
+        ensure_person_editor(self.user, person)
         ensure_person_in_scope(self.db, self.user, person)
         fields = data.model_dump(exclude_unset=True)
         if "phone" in fields and fields["phone"] != person.phone:

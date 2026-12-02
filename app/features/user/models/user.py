@@ -4,9 +4,11 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
+    Index,
     Integer,
     String,
     func,
+    text,
 )
 from sqlalchemy.orm import relationship
 
@@ -25,7 +27,8 @@ class User(Base):
     until then.
 
     Everything else (name, phone, class) is resolved through exactly one of
-    the two owner links - enforced by ``ck_users_role_owner``:
+    the owner links - enforced by ``ck_users_role_owner`` - and an account may
+    also point at a shared person row through ``person_id``:
 
         role=teacher | role=admin -> teacher_id   (class comes from teacher)
         role=user                 -> boy_id       (class comes from boy)
@@ -48,6 +51,12 @@ class User(Base):
             " OR (role = 'abona' AND boy_id IS NULL AND church_id IS NOT NULL)"
             " OR (role = 'super_admin' AND boy_id IS NULL)",
             name="ck_users_role_owner",
+        ),
+        Index(
+            "uq_users_person_id",
+            "person_id",
+            unique=True,
+            postgresql_where=text("person_id IS NOT NULL"),
         ),
     )
 
@@ -83,6 +92,12 @@ class User(Base):
         unique=True,
         index=True,
     )
+    #: Optional link to the shared person directory; one login per person.
+    person_id = Column(
+        Integer,
+        ForeignKey("persons.id", name="fk_users_person"),
+        nullable=True,
+    )
     created_at = Column(
         DateTime(timezone=True),
         nullable=False,
@@ -99,6 +114,7 @@ class User(Base):
     church = relationship("Church")
     teacher = relationship("Teacher", back_populates="user", uselist=False)
     boy = relationship("Boy", back_populates="user", uselist=False)
+    person = relationship("Person")
     attends = relationship("Attend", back_populates="recorder")
     teacher_checks = relationship("TeacherCheck", back_populates="recorder")
     follow_ups = relationship("FollowUp", back_populates="recorder")
@@ -122,11 +138,13 @@ class User(Base):
 
     @property
     def display_name(self) -> str | None:
-        """Name comes from the linked teacher or boy - never stored here."""
+        """Name comes from the linked teacher, boy or shared person row."""
         if self.teacher is not None:
             return self.teacher.teacher_name
         if self.boy is not None:
             return self.boy.boy_name
+        if self.person is not None:
+            return self.person.full_name
         return None
 
     @property

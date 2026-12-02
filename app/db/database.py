@@ -39,6 +39,7 @@ TENANT_TABLES = (
     "teachers",
     "boys",
     "persons",
+    "user_assignments",
     "classes",
     "groups",
     "general_admin_classes",
@@ -102,6 +103,75 @@ def _add_missing_columns() -> None:
         for stmt in statements:
             conn.execute(text(stmt))
     logger.info("Missing-column check complete")
+
+
+def _add_user_person_link() -> None:
+    """Add ``users.person_id``, its FK and partial unique index on old DBs."""
+    with engine.begin() as conn:
+        if not _has_column(conn, "users", "person_id"):
+            conn.execute(text("ALTER TABLE users ADD COLUMN person_id INTEGER"))
+        if not _has_constraint(conn, "users", "fk_users_person"):
+            conn.execute(
+                text(
+                    "ALTER TABLE users ADD CONSTRAINT fk_users_person "
+                    "FOREIGN KEY (person_id) REFERENCES persons(id)"
+                )
+            )
+        conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_users_person_id "
+                "ON users(person_id) WHERE person_id IS NOT NULL"
+            )
+        )
+    logger.info("User person link is in place")
+
+
+_ROLE_SEED = (
+    (1, "BOY"),
+    (2, "TEACHER"),
+    (3, "ADMIN"),
+    (4, "GENERAL_ADMIN"),
+    (5, "ABONA"),
+    (6, "ASSEST"),
+)
+
+
+def _seed_roles() -> None:
+    """Insert the six baseline roles without touching existing rows."""
+    with engine.begin() as conn:
+        for role_id, name in _ROLE_SEED:
+            exists = conn.execute(
+                text("SELECT 1 FROM roles WHERE id = :id OR name = :name"),
+                {"id": role_id, "name": name},
+            ).first()
+            if exists is None:
+                conn.execute(
+                    text("INSERT INTO roles (id, name) VALUES (:id, :name)"),
+                    {"id": role_id, "name": name},
+                )
+        if engine.dialect.name == "postgresql":
+            conn.execute(
+                text(
+                    "SELECT setval("
+                    "pg_get_serial_sequence('roles', 'id'), "
+                    "COALESCE((SELECT MAX(id) FROM roles), 1))"
+                )
+            )
+    logger.info("Baseline roles are in place")
+
+
+def _add_user_assignment_unique_index() -> None:
+    """One assignment per person + role + church + class (NULL class = 0)."""
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS "
+                "uq_user_assigns_person_role_class "
+                "ON user_assignments "
+                "(person_id, role_id, church_id, COALESCE(class_id, 0))"
+            )
+        )
+    logger.info("User assignment unique index is in place")
 
 
 def _ensure_default_church() -> int:
@@ -313,6 +383,7 @@ def create_tables() -> None:
     from app.features.church.models.church import Church  # noqa: F401
     from app.features.follow_up.models.follow_up import FollowUp  # noqa: F401
     from app.features.person.models.person import Person  # noqa: F401
+    from app.features.role.models.role import Role  # noqa: F401
     from app.features.group.models.group import Group  # noqa: F401
     from app.features.notification.models.notification_inbox import (
         NotificationInbox,  # noqa: F401
@@ -345,9 +416,13 @@ def create_tables() -> None:
         TripAttendance,  # noqa: F401
     )
     from app.features.user.models.user import User  # noqa: F401
+    from app.features.user_assignment.models.user_assignment import (  # noqa: F401
+        UserAssignment,
+    )
 
     _rebuild_legacy_general_admin_classes()
     Base.metadata.create_all(bind=engine)
+    _seed_roles()
     _add_role_labels()
 
     # Tenant rollout: create the anchor, add the columns, fill legacy rows,
@@ -361,6 +436,8 @@ def create_tables() -> None:
     _rebuild_notification_dedupe()
     _patch_role_owner_constraint()
     _add_missing_columns()
+    _add_user_person_link()
+    _add_user_assignment_unique_index()
 
     logger.info(
         "Database tables are ready: %s", ", ".join(sorted(Base.metadata.tables))
