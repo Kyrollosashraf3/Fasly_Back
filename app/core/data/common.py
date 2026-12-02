@@ -43,14 +43,16 @@ from datetime import date, datetime
 from typing import Any, Callable, Iterable
 
 from fastapi import HTTPException, status
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Query, Session
 
 from app.config.logger import get_logger
+from app.features.attendance.models.attend import Attend
 from app.features.boy.models.boy import Boy
 from app.features.church.models.church import Church
 from app.features.person.models.person import Person
+from app.features.role.models.role import Role
 from app.models.enums import RoleEnum
 from app.features.follow_up.models.follow_up import FollowUp
 from app.features.school_class.models.school_class import SchoolClass
@@ -392,12 +394,114 @@ def scope_boys(db: Session, query: Query, model, user: User, boy_column) -> Quer
     """Keep only rows attached to a boy this login may see.
 
     ``boy_column`` is the id column holding the boy (``Boy.id``,
-    ``Attend.boy_id``, ``FollowUp.boy_id``). Every one of those tables also
-    carries ``class_id``, so the class filter needs no join.
+    ``FollowUp.boy_id``). Every one of those tables also carries ``class_id``,
+    so the class filter needs no join. Attendance is keyed on
+    ``user_assignments`` now; use :func:`scope_attendance` for it.
     """
     if user.role == RoleEnum.USER:
         return scope_church(query, model, user).filter(boy_column == user.boy_id)
     return scope_classes(db, query, model, user)
+
+
+def scope_attendance(db: Session, query: Query, user: User) -> Query:
+    """Attendance rows, scoped through the assignment that owns each row.
+
+    Staff keep the usual church + class rule. A boy's login sees only rows
+    whose assignment points at his own person row; because ``persons`` and
+    ``boys`` are separate tables, a legacy boy login falls back to the person
+    matching his phone (the shared handle) when ``users.person_id`` is NULL.
+    """
+    query = scope_church(query, Attend, user)
+    if user.role == RoleEnum.USER:
+        person_id = person_id_for_user(db, user)
+        if person_id is None:
+            return query.filter(Attend.id < 0)
+        return query.join(
+            UserAssignment, Attend.user_assignment_id == UserAssignment.id
+        ).filter(UserAssignment.person_id == person_id)
+    class_ids = my_class_ids(db, user)
+    return query if class_ids is None else query.filter(Attend.class_id.in_(class_ids))
+
+
+def person_ids_for_boys(db: Session, boy_ids: Iterable[int]) -> dict[int, int]:
+    """Map ``Boy.id`` -> ``Person.id`` through the shared phone handle.
+
+    ``persons`` and ``boys`` are independent tables. The phone is the one
+    global person handle, so a boy and his person row are matched when they
+    share a phone inside the same church. Used by the boy-centric dashboards
+    while attendance itself is keyed on ``user_assignments``.
+    """
+    ids = list(dict.fromkeys(int(boy_id) for boy_id in boy_ids))
+    if not ids:
+        return {}
+    rows = (
+        db.query(Boy.id, Person.id)
+        .join(
+            Person,
+            and_(Person.phone == Boy.phone, Person.church_id == Boy.church_id),
+        )
+        .filter(Boy.id.in_(ids), Boy.phone.isnot(None))
+        .order_by(Boy.id, Person.id)
+        .all()
+    )
+    out: dict[int, int] = {}
+    for boy_id, person_id in rows:
+        out.setdefault(int(boy_id), int(person_id))
+    return out
+
+
+def boy_ids_for_persons(
+    db: Session, person_ids: Iterable[int]
+) -> dict[int, int]:
+    """Inverse of :func:`person_ids_for_boys`: ``Person.id`` -> ``Boy.id``."""
+    ids = list(dict.fromkeys(int(person_id) for person_id in person_ids))
+    if not ids:
+        return {}
+    rows = (
+        db.query(Person.id, Boy.id)
+        .join(
+            Boy,
+            and_(Boy.phone == Person.phone, Boy.church_id == Person.church_id),
+        )
+        .filter(Person.id.in_(ids), Person.phone.isnot(None))
+        .order_by(Person.id, Boy.id)
+        .all()
+    )
+    out: dict[int, int] = {}
+    for person_id, boy_id in rows:
+        out.setdefault(int(person_id), int(boy_id))
+    return out
+
+
+def person_id_for_user(db: Session, user: User) -> int | None:
+    """The person row behind a login, with the legacy boy/phone fallback."""
+    if user.person_id is not None:
+        return int(user.person_id)
+    if user.boy_id is None:
+        return None
+    return person_ids_for_boys(db, [user.boy_id]).get(int(user.boy_id))
+
+
+def assignment_ids_for_boys(
+    db: Session,
+    boy_ids: Iterable[int],
+    class_id: int | None = None,
+    role_name: str | None = "BOY",
+) -> list[int]:
+    """Assignments that belong to these boys (through the phone mapping)."""
+    person_ids = list(person_ids_for_boys(db, boy_ids).values())
+    if not person_ids:
+        return []
+    query = (
+        db.query(UserAssignment.id)
+        .join(Role, UserAssignment.role_id == Role.id)
+        .filter(UserAssignment.person_id.in_(person_ids))
+    )
+    if role_name is not None:
+        query = query.filter(Role.name == role_name)
+    if class_id is not None:
+        query = query.filter(UserAssignment.class_id == class_id)
+    return [int(row[0]) for row in query.all()]
 
 
 def scope_teachers(db: Session, query: Query, user: User) -> Query:

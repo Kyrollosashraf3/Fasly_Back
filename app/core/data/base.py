@@ -68,18 +68,18 @@ class WeeklySheetService(BaseService):
     """CRUD shared by the two Friday sheets: attendance and servant review.
 
     Both hold **one row per (person, date)** and stamp ``class_id`` as a
-    snapshot taken on that date, so promoting boys later never rewrites
+    snapshot taken on that date, so moving people later never rewrites
     history. A subclass names the person and answers two questions:
 
-        ===========  =============  ==================
-        attribute    attendance     servant review
-        ===========  =============  ==================
-        ``model``    ``Attend``     ``TeacherCheck``
-        ``person``   ``Boy``        ``Teacher``
-        ``person_fk`` ``boy_id``    ``teacher_id``
-        ``person_attr`` ``boy``     ``teacher``
-        ``label``    Attendance     Teacher check
-        ===========  =============  ==================
+        ==============  =================  ==================
+        attribute       attendance         servant review
+        ==============  =================  ==================
+        ``model``       ``Attend``         ``TeacherCheck``
+        ``person``      ``UserAssignment`` ``Teacher``
+        ``person_fk``   ``user_assignment_id`` ``teacher_id``
+        ``person_attr`` ``user_assignment`` ``teacher``
+        ``label``       Attendance         Teacher check
+        ==============  =================  ==================
 
         ``query()``          which rows this login may read
         ``can_read(person)`` 403 unless the login may look at that person

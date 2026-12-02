@@ -8,6 +8,7 @@ from sqlalchemy import (
     func,
     text,
 )
+from sqlalchemy.orm import relationship
 
 from app.db.database import Base
 
@@ -58,6 +59,13 @@ class UserAssignment(Base):
     created_at = Column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+
+    # Relationships
+    church = relationship("Church")
+    person = relationship("Person")
+    role = relationship("Role")
+    class_ = relationship("SchoolClass")
+    attends = relationship("Attend", back_populates="user_assignment")
 
     def __repr__(self) -> str:
         return (

@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from fastapi import HTTPException, status
-from sqlalchemy import case, func, or_
+from sqlalchemy import and_, case, func, or_
 
 from app.core.data.base import BaseService
 from app.core.data.common import (
@@ -24,10 +24,13 @@ from app.core.data.common import (
 )
 from app.features.attendance.models.attend import Attend
 from app.features.boy.models.boy import Boy
+from app.features.person.models.person import Person
+from app.features.role.models.role import Role
 from app.models.enums import RoleEnum
 from app.features.follow_up.models.follow_up import FollowUp
 from app.features.group.models.group import Group
 from app.features.teacher.models.teacher import Teacher
+from app.features.user_assignment.models.user_assignment import UserAssignment
 
 
 class GroupsService(BaseService):
@@ -311,17 +314,34 @@ def _boy_row(boy: Boy) -> dict:
 
 
 def _attendance_stats(db, boy_ids: list[int]) -> dict[int, dict]:
-    """present / absent / percent per boy, in one grouped query."""
+    """present / absent / percent per boy, through his BOY assignment.
+
+    Attendance is keyed on ``user_assignments`` now, so a boy is matched to
+    his person row by phone and to the assignment of the same class.
+    """
     if not boy_ids:
         return {}
     rows = (
         db.query(
-            Attend.boy_id,
+            Boy.id.label("boy_id"),
             func.sum(case((Attend.present, 1), else_=0)).label("present"),
             func.count(Attend.id).label("total"),
         )
-        .filter(Attend.boy_id.in_(boy_ids))
-        .group_by(Attend.boy_id)
+        .join(
+            Person,
+            and_(Person.phone == Boy.phone, Person.church_id == Boy.church_id),
+        )
+        .join(
+            UserAssignment,
+            and_(
+                UserAssignment.person_id == Person.id,
+                UserAssignment.class_id == Boy.class_id,
+            ),
+        )
+        .join(Role, UserAssignment.role_id == Role.id)
+        .join(Attend, Attend.user_assignment_id == UserAssignment.id)
+        .filter(Boy.id.in_(boy_ids), Role.name == "BOY")
+        .group_by(Boy.id)
         .all()
     )
     stats: dict[int, dict] = {}

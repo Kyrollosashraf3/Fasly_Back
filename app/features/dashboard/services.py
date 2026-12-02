@@ -19,12 +19,15 @@ from fastapi import HTTPException
 from app.config.logger import get_logger
 from app.core.data.base import BaseService
 from app.core.data.common import (
+    boy_ids_for_persons,
     ensure_boy_access,
     ensure_my_church,
     ensure_roles,
     get_or_404,
     is_past_friday,
     my_class_ids,
+    person_ids_for_boys,
+    scope_attendance,
     scope_boys,
     scope_checks,
     scope_church,
@@ -34,6 +37,8 @@ from app.core.data.common import (
 from app.features.boy.names import normalise
 from app.features.attendance.models.attend import Attend
 from app.features.boy.models.boy import Boy
+from app.features.role.models.role import Role
+from app.features.user_assignment.models.user_assignment import UserAssignment
 from app.models.enums import GenderEnum, RoleEnum
 from app.features.follow_up.models.follow_up import FollowUp
 from app.features.group.models.group import Group
@@ -52,6 +57,15 @@ SEASON_MONTH, SEASON_DAY = 9, 18
 
 def _pct(present: int, total: int) -> float:
     return round(present * 100 / total, 1) if total else 0.0
+
+
+def _attend_boy_id(attend: Attend) -> int | None:
+    """The boy id this assignment-based attendance row belongs to.
+
+    ``_attends`` resolves it through the person/phone mapping and stores it on
+    the loaded row; direct queries in this module use the same attribute.
+    """
+    return getattr(attend, "_boy_id", None)
 
 
 def _iso(value: date | None) -> str | None:
@@ -253,10 +267,33 @@ class DashboardService(BaseService):
         return scope_boys(self.db, self.db.query(Boy), Boy, self.user, Boy.id)
 
     def _attends(self) -> list[Attend]:
-        query = scope_boys(
-            self.db, self.db.query(Attend), Attend, self.user, Attend.boy_id
-        )
-        return [row for row in query.all() if is_past_friday(row.date)]
+        """Past-Friday attendance rows that belong to a boy in this view.
+
+        Attendance hangs off ``user_assignments``; the boy dashboards still
+        group by boy, so each row is resolved through its assignment person and
+        the shared phone handle. Rows for a person with no matching boy are not
+        part of these boy-centric numbers.
+        """
+        rows = [
+            row
+            for row in scope_attendance(
+                self.db, self.db.query(Attend), self.user
+            ).all()
+            if is_past_friday(row.date)
+            and row.user_assignment is not None
+            and row.user_assignment.role is not None
+            and row.user_assignment.role.name == "BOY"
+        ]
+        person_ids = {row.user_assignment.person_id for row in rows}
+        boy_by_person = boy_ids_for_persons(self.db, person_ids)
+        out: list[Attend] = []
+        for row in rows:
+            boy_id = boy_by_person.get(row.user_assignment.person_id)
+            if boy_id is None:
+                continue
+            row._boy_id = boy_id
+            out.append(row)
+        return out
 
     def _checks(self) -> list[TeacherCheck]:
         """A boy's login never reaches the servant review sheet."""
@@ -478,7 +515,7 @@ class DashboardService(BaseService):
             and (group_ids is None or b.id in group_ids)
         ]
         boy_ids = {b.id for b in boys}
-        attends = [a for a in self._attends() if a.boy_id in boy_ids]
+        attends = [a for a in self._attends() if _attend_boy_id(a) in boy_ids]
         checks = [c for c in self._checks() if c.class_id in class_set]
         follow_ups = [
             f
@@ -544,7 +581,7 @@ class DashboardService(BaseService):
             return value is not None and date_from <= value <= today
 
         sessions = {a.date for a in attends if inside(a.date)}
-        recs = {(a.boy_id, a.date): a for a in attends if inside(a.date)}
+        recs = {(_attend_boy_id(a), a.date): a for a in attends if inside(a.date)}
         total = len(boys) * len(sessions)
         present = sum(
             1
@@ -729,10 +766,27 @@ class DashboardService(BaseService):
         )
         attends = (
             self.db.query(Attend)
-            .filter(Attend.class_id == class_id, Attend.date == check_date)
+            .join(UserAssignment, Attend.user_assignment_id == UserAssignment.id)
+            .join(Role, UserAssignment.role_id == Role.id)
+            .filter(
+                Attend.class_id == class_id,
+                Attend.date == check_date,
+                Role.name == "BOY",
+            )
             .all()
         )
-        attendance_by_boy = {attend.boy_id: attend for attend in attends}
+        person_ids = {
+            attend.user_assignment.person_id
+            for attend in attends
+            if attend.user_assignment is not None
+        }
+        boy_by_person = boy_ids_for_persons(self.db, person_ids)
+        attendance_by_boy = {
+            boy_by_person[attend.user_assignment.person_id]: attend
+            for attend in attends
+            if attend.user_assignment is not None
+            and attend.user_assignment.person_id in boy_by_person
+        }
         recited_boy_ids = {
             row.boy_id
             for row in self.db.query(TaskValue).filter(TaskValue.task_id == task_id).all()
@@ -777,7 +831,7 @@ class DashboardService(BaseService):
         """Per-boy records sorted by date (ascending)."""
         histories: dict = {}
         for a in attends:
-            histories.setdefault(a.boy_id, []).append(a)
+            histories.setdefault(_attend_boy_id(a), []).append(a)
         for h in histories.values():
             h.sort(key=lambda r: r.date)
         return histories
@@ -912,7 +966,7 @@ class DashboardService(BaseService):
             recs_map: dict[tuple, object] = {}
             for a in attends:
                 if a.class_id == c:
-                    recs_map[(a.boy_id, a.date)] = a
+                    recs_map[(_attend_boy_id(a), a.date)] = a
 
             p = 0
             l = 0
@@ -1022,7 +1076,7 @@ class DashboardService(BaseService):
             if a.class_id not in class_last or a.date > class_last[a.class_id]:
                 class_last[a.class_id] = a.date
 
-        recs = {(a.boy_id, a.date): a for a in attends}
+        recs = {(_attend_boy_id(a), a.date): a for a in attends}
         absent: list[dict] = []
         present_n = 0
         for b in boys:
@@ -1074,7 +1128,7 @@ class DashboardService(BaseService):
         presence: dict[int, dict[date, bool]] = {}
         for a in all_attends:
             if a.date:
-                presence.setdefault(a.boy_id, {})[a.date] = a.present
+                presence.setdefault(_attend_boy_id(a), {})[a.date] = a.present
 
         for b in boys:
             c = b.class_id
@@ -1193,7 +1247,7 @@ class DashboardService(BaseService):
             attends_by_boy: dict[int, list] = {}
             for a in self._attends():
                 if a.class_id in class_set:
-                    attends_by_boy.setdefault(a.boy_id, []).append(a)
+                    attends_by_boy.setdefault(_attend_boy_id(a), []).append(a)
             for b in self._boys():
                 if b.class_id not in class_set or b.birth_date is None:
                     continue
@@ -1281,11 +1335,19 @@ class DashboardService(BaseService):
         boy = get_or_404(self.db, Boy, boy_id, "Boy")
         ensure_boy_access(self.db, self.user, boy)
 
+        person_ids = list(person_ids_for_boys(self.db, [boy_id]).values())
         recs = (
             self.db.query(Attend)
-            .filter(Attend.boy_id == boy_id)
+            .join(UserAssignment, Attend.user_assignment_id == UserAssignment.id)
+            .join(Role, UserAssignment.role_id == Role.id)
+            .filter(
+                UserAssignment.person_id.in_(person_ids),
+                Role.name == "BOY",
+            )
             .order_by(Attend.date)
             .all()
+            if person_ids
+            else []
         )
         # Completed sessions come from every class this boy has records in, so a
         # promoted boy keeps the sessions taken while he was in his old class.
@@ -1294,7 +1356,12 @@ class DashboardService(BaseService):
         boy_class_ids.add(boy.class_id)
         class_attends = (
             self.db.query(Attend)
-            .filter(Attend.class_id.in_(boy_class_ids))
+            .join(UserAssignment, Attend.user_assignment_id == UserAssignment.id)
+            .join(Role, UserAssignment.role_id == Role.id)
+            .filter(
+                Attend.class_id.in_(boy_class_ids),
+                Role.name == "BOY",
+            )
             .all()
         )
         session_dates = _completed_sessions(class_attends, boy_class_ids)

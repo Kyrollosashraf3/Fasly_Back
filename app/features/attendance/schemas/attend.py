@@ -6,14 +6,14 @@ from app.schemas.base import ORMResponse
 
 
 class AttendCreate(BaseModel):
-    """One boy's attendance for one day.
+    """One person's attendance for one day, through a user assignment.
 
-    ``class_id`` and ``recorded_by`` are stamped server-side: the class is a
-    snapshot of the boy's class on ``date``, so it is never taken from the
-    payload.
+    ``class_id``, ``church_id`` and ``recorded_by`` are stamped server-side:
+    the class is a snapshot of the assignment's class on ``date``, so it is
+    never taken from the payload.
     """
 
-    boy_id: int
+    user_assignment_id: int
     present: bool
     liturgy: bool = False
     date: DateType | None = Field(None, description="Defaults to today")
@@ -21,7 +21,7 @@ class AttendCreate(BaseModel):
 
 
 class AttendUpdate(BaseModel):
-    """Only the outcome is editable - boy/date/class are the row's identity."""
+    """Only the outcome is editable - assignment/date/class are the row's identity."""
 
     present: bool | None = None
     liturgy: bool | None = None
@@ -30,7 +30,7 @@ class AttendUpdate(BaseModel):
 
 class AttendResponse(ORMResponse):
     id: int
-    boy_id: int
+    user_assignment_id: int
     class_id: int
     date: DateType
     present: bool
@@ -41,9 +41,9 @@ class AttendResponse(ORMResponse):
 
 
 class AttendItem(BaseModel):
-    """One line of the Friday sheet: every boy of the class, present or not."""
+    """One line of the Friday sheet: every assignment of the class."""
 
-    boy_id: int
+    user_assignment_id: int
     present: bool = False
     liturgy: bool = False
     note: str | None = None

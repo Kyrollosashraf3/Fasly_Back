@@ -11,6 +11,8 @@ from app.core.data.base import BaseService
 from app.features.attendance.models.attend import Attend
 from app.features.boy.models.boy import Boy
 from app.features.church.models.church import Church
+from app.features.person.models.person import Person
+from app.features.role.models.role import Role
 from app.models.enums import (
     FollowEnum,
     GenderEnum,
@@ -27,6 +29,7 @@ from app.features.teacher.models.teacher import Teacher
 from app.features.trip.models.trip import Trip
 from app.features.trip_attendance.models.trip_attendance import TripAttendance
 from app.features.user.models.user import User
+from app.features.user_assignment.models.user_assignment import UserAssignment
 
 
 BOY_NAMES = {
@@ -57,11 +60,18 @@ class SeedService(BaseService):
 
         password_hash = get_password_hash("123456")
         today = date.today()
+        boy_role = self.db.query(Role).filter(Role.name == "BOY").first()
+        if boy_role is None:
+            boy_role = Role(name="BOY")
+            self.db.add(boy_role)
+            self.db.flush()
         counts = {
             "churches": 0,
             "classes": 0,
             "teachers": 0,
             "boys": 0,
+            "persons": 0,
+            "assignments": 0,
             "users": 0,
             "groups": 0,
             "followups": 0,
@@ -245,6 +255,54 @@ class SeedService(BaseService):
                         counts["boys"] += 1
                     demo_boys.append(boy)
 
+                    person = (
+                        self.db.query(Person)
+                        .filter(
+                            Person.phone == boy.phone,
+                            Person.church_id == church.id,
+                        )
+                        .first()
+                    )
+                    if person is None:
+                        person = Person(
+                            church_id=church.id,
+                            full_name=boy.boy_name,
+                            gender=boy.gender,
+                            birth_date=boy.birth_date,
+                            phone=boy.phone,
+                            phone_2=boy.phone_2,
+                            zone=boy.zone,
+                            address=boy.address,
+                            latitude=boy.latitude,
+                            longitude=boy.longitude,
+                            issue_flag=boy.issue_flag,
+                        )
+                        self.db.add(person)
+                        self.db.flush()
+                        counts["persons"] += 1
+
+                    assignment = (
+                        self.db.query(UserAssignment)
+                        .filter(
+                            UserAssignment.person_id == person.id,
+                            UserAssignment.role_id == boy_role.id,
+                            UserAssignment.church_id == church.id,
+                            UserAssignment.class_id == class_record.id,
+                        )
+                        .first()
+                    )
+                    if assignment is None:
+                        assignment = UserAssignment(
+                            church_id=church.id,
+                            person_id=person.id,
+                            role_id=boy_role.id,
+                            class_id=class_record.id,
+                            is_active=True,
+                        )
+                        self.db.add(assignment)
+                        self.db.flush()
+                        counts["assignments"] += 1
+
                     groups = self.db.query(Group).filter(Group.boy_id == boy.id).all()
                     if len(groups) != 1 or groups[0].teacher_id != teachers[group_index].id:
                         self.db.query(Group).filter(Group.boy_id == boy.id).delete(
@@ -266,21 +324,27 @@ class SeedService(BaseService):
                             role=RoleEnum.USER,
                             church_id=church.id,
                             boy_id=boy.id,
+                            person_id=person.id,
                         ))
                         counts["users"] += 1
+                    elif boy_user.person_id is None:
+                        boy_user.person_id = person.id
 
                     for day_offset in (0, -7, -14):
                         action_date = today + timedelta(days=day_offset)
                         attend = (
                             self.db.query(Attend)
-                            .filter(Attend.boy_id == boy.id, Attend.date == action_date)
+                            .filter(
+                                Attend.user_assignment_id == assignment.id,
+                                Attend.date == action_date,
+                            )
                             .first()
                         )
                         if attend is None:
                             self.db.add(Attend(
                                 church_id=church.id,
                                 class_id=class_record.id,
-                                boy_id=boy.id,
+                                user_assignment_id=assignment.id,
                                 date=action_date,
                                 present=boy_index != 2,
                                 liturgy=boy_index == 0,
