@@ -50,6 +50,7 @@ from sqlalchemy.orm import Query, Session
 from app.config.logger import get_logger
 from app.features.boy.models.boy import Boy
 from app.features.church.models.church import Church
+from app.features.person.models.person import Person
 from app.models.enums import RoleEnum
 from app.features.follow_up.models.follow_up import FollowUp
 from app.features.school_class.models.school_class import SchoolClass
@@ -95,6 +96,17 @@ REVIEWERS = (
 #: invent them. The church amin (abona) may, since every class in his church is
 #: his.
 CLASS_KEEPERS = (RoleEnum.ADMIN, RoleEnum.ABONA, RoleEnum.SUPER_ADMIN)
+
+#: A class servant, a class amin and every higher church role may write the
+#: shared person directory. A boy's login gets no write access until a person
+#: row is explicitly linked to him (not done yet).
+PERSON_WRITERS = (
+    RoleEnum.TEACHER,
+    RoleEnum.ADMIN,
+    RoleEnum.GENERAL_ADMIN,
+    RoleEnum.ABONA,
+    RoleEnum.SUPER_ADMIN,
+)
 
 
 # ============================================================== who am I
@@ -519,6 +531,27 @@ def scope_users(db: Session, query: Query, user: User) -> Query:
     return query.filter(
         or_(User.id == user.id, User.teacher_id.in_(teacher_ids), User.boy_id.in_(boy_ids))
     )
+
+
+def scope_persons(db: Session, query: Query, user: User) -> Query:
+    """Shared person rows: staff only, one church, the platform owner keeps all.
+
+    A boy's login has no person row linked to it yet, so it cannot be shown
+    "his own" row - and must not be shown the whole church directory instead.
+    """
+    ensure_staff(user)
+    return scope_church(query, Person, user)
+
+
+def ensure_person_writer(user: User) -> None:
+    """403 unless this login may add or edit the person directory."""
+    if user.role not in PERSON_WRITERS:
+        deny("تعديل بيانات الأشخاص للخادم أو أمين الفصل فأعلى.")
+
+
+def ensure_person_in_scope(db: Session, user: User, person: Person) -> None:
+    """404 a row from another tenant before any write is attempted."""
+    ensure_my_church(db, user, person.church_id)
 
 
 # ================================================================ helpers

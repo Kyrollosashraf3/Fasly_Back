@@ -38,6 +38,7 @@ TENANT_TABLES = (
     "users",
     "teachers",
     "boys",
+    "persons",
     "classes",
     "groups",
     "general_admin_classes",
@@ -311,6 +312,7 @@ def create_tables() -> None:
     from app.features.boy.models.boy import Boy  # noqa: F401
     from app.features.church.models.church import Church  # noqa: F401
     from app.features.follow_up.models.follow_up import FollowUp  # noqa: F401
+    from app.features.person.models.person import Person  # noqa: F401
     from app.features.group.models.group import Group  # noqa: F401
     from app.features.notification.models.notification_inbox import (
         NotificationInbox,  # noqa: F401

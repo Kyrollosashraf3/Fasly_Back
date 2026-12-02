@@ -11,6 +11,7 @@ from app.features.follow_up.routes import router as follow_ups_router
 from app.features.group.routes import router as groups_router
 from app.features.location.routes import router as locations_router
 from app.features.notification.routes import router as notifications_router
+from app.features.person.routes import router as persons_router
 from app.features.subscription.routes import router as subscriptions_router
 from app.features.servant_trip.routes import (
     subscriptions_router as servant_trip_subscriptions_router,
@@ -45,6 +46,7 @@ __all__ = [
     "team_members_router",
     "team_teachers_router",
     "notifications_router",
+    "persons_router",
     "teacher_checks_router",
     "teacher_follow_ups_router",
     "trips_router",

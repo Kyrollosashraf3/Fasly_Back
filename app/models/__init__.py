@@ -11,6 +11,7 @@ _MODEL_MODULES = {
     "Group": "app.features.group.models.group",
     "NotificationInbox": "app.features.notification.models.notification_inbox",
     "NotificationLog": "app.features.notification.models.notification_log",
+    "Person": "app.features.person.models.person",
     "PushDevice": "app.features.notification.models.push_device",
     "SchoolClass": "app.features.school_class.models.school_class",
     "Subscription": "app.features.subscription.models.subscription",
