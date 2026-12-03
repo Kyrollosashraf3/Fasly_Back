@@ -51,7 +51,7 @@ class TeacherCheck(Base):
     teacher_assignment_id = Column(
         Integer,
         ForeignKey(
-            "user_assignments.id",
+            "user_assigns.id",
             name="fk_teacher_checks_assignment",
             ondelete="RESTRICT",
         ),

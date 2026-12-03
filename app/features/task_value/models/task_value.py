@@ -67,7 +67,7 @@ class TaskValue(Base):
     boy_assignment_id = Column(
         Integer,
         ForeignKey(
-            "user_assignments.id",
+            "user_assigns.id",
             name="fk_task_values_boy_assignment",
             ondelete="RESTRICT",
         ),

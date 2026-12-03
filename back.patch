@@ -1,1284 +1,2500 @@
 diff --git a/app/core/data/common.py b/app/core/data/common.py
-index a90ad0c..d2dbab7 100644
+index d2dbab7..db574cb 100644
 --- a/app/core/data/common.py
 +++ b/app/core/data/common.py
-@@ -57,8 +57,7 @@ from app.models.enums import RoleEnum
- from app.features.follow_up.models.follow_up import FollowUp
- from app.features.school_class.models.school_class import SchoolClass
- from app.features.team.models.team import Team
--from app.features.team.models.team_member import TeamMember
--from app.features.team.models.team_teacher import TeamTeacher
-+from app.features.team.models.team_assignment import TeamAssignment
- from app.features.teacher.models.teacher import Teacher
- from app.features.teacher_check.models.teacher_check import TeacherCheck
- from app.features.user.models.user import User
-@@ -713,20 +712,22 @@ def scoped_team(db: Session, user: User, team_id: int | None) -> TeamScope | Non
-             status_code=status.HTTP_404_NOT_FOUND,
-             detail=f"Team {team_id} not found.",
+@@ -718,7 +718,6 @@ def scoped_team(db: Session, user: User, team_id: int | None) -> TeamScope | Non
+         .join(Role, Role.id == UserAssignment.role_id)
+         .filter(
+             TeamAssignment.team_id == team.id,
+-            TeamAssignment.church_id == team.church_id,
          )
--    boy_ids = [
--        row[0]
--        for row in db.query(TeamMember.boy_id).filter(
--            TeamMember.team_id == team.id,
--            TeamMember.church_id == team.church_id,
--        )
--    ]
--    teacher_ids = [
--        row[0]
--        for row in db.query(TeamTeacher.teacher_id).filter(
--            TeamTeacher.team_id == team.id,
--            TeamTeacher.church_id == team.church_id,
-+    assignments = (
-+        db.query(UserAssignment.person_id, Role.name)
-+        .join(TeamAssignment, TeamAssignment.assignment_id == UserAssignment.id)
-+        .join(Role, Role.id == UserAssignment.role_id)
-+        .filter(
-+            TeamAssignment.team_id == team.id,
-+            TeamAssignment.church_id == team.church_id,
-         )
-+        .all()
-+    )
-+    boy_person_ids = [person_id for person_id, role in assignments if role == "BOY"]
-+    teacher_person_ids = [
-+        person_id for person_id, role in assignments if role == "TEACHER"
-     ]
-+    boy_ids = list(boy_ids_for_persons(db, boy_person_ids).values())
-+    teacher_ids = list(teacher_ids_for_persons(db, teacher_person_ids).values())
-     return TeamScope(
-         team_id=team.id,
-         church_id=team.church_id,
+         .all()
+     )
 diff --git a/app/db/database.py b/app/db/database.py
-index 845edd1..543a56f 100644
+index 543a56f..de477a4 100644
 --- a/app/db/database.py
 +++ b/app/db/database.py
-@@ -52,8 +52,7 @@ TENANT_TABLES = (
+@@ -39,7 +39,7 @@ TENANT_TABLES = (
+     "teachers",
+     "boys",
+     "persons",
+-    "user_assignments",
++    "user_assigns",
+     "classes",
+     "groups",
+     "general_admin_classes",
+@@ -52,7 +52,6 @@ TENANT_TABLES = (
      "servant_trips",
      "trip_attendances",
      "teams",
--    "team_members",
--    "team_teachers",
-+    "team_assignments",
+-    "team_assignments",
      "subscriptions",
      "servant_trip_subscriptions",
      "notification_logs",
-@@ -401,8 +400,7 @@ def create_tables() -> None:
-         ServantTripSubscription,  # noqa: F401
-     )
-     from app.features.team.models.team import Team  # noqa: F401
--    from app.features.team.models.team_member import TeamMember  # noqa: F401
--    from app.features.team.models.team_teacher import TeamTeacher  # noqa: F401
-+    from app.features.team.models.team_assignment import TeamAssignment  # noqa: F401
-     from app.features.task.models.task import Task  # noqa: F401
-     from app.features.task_value.models.task_value import TaskValue  # noqa: F401
+@@ -165,7 +164,7 @@ def _add_user_assignment_unique_index() -> None:
+             text(
+                 "CREATE UNIQUE INDEX IF NOT EXISTS "
+                 "uq_user_assigns_person_role_class "
+-                "ON user_assignments "
++                "ON user_assigns "
+                 "(person_id, role_id, church_id, COALESCE(class_id, 0))"
+             )
+         )
+@@ -406,6 +405,7 @@ def create_tables() -> None:
      from app.features.teacher.models.teacher import Teacher  # noqa: F401
-diff --git a/app/features/boy/models/boy.py b/app/features/boy/models/boy.py
-index e797c7d..298dee5 100644
---- a/app/features/boy/models/boy.py
-+++ b/app/features/boy/models/boy.py
-@@ -107,10 +107,6 @@ class Boy(Base):
-     subscriptions = relationship("Subscription", back_populates="boy")
-     trip_attendances = relationship("TripAttendance", back_populates="boy")
-     task_values = relationship("TaskValue", back_populates="boy")
--    team_memberships = relationship(
--        "TeamMember", back_populates="boy", cascade="all, delete-orphan"
--    )
--
-     @property
-     def teacher_id(self) -> int | None:
-         """Servant who owns this boy's follow-up group.
+     from app.features.teacher_check.models.teacher_check import TeacherCheck  # noqa: F401
+     from app.features.trip.models.trip import Trip  # noqa: F401
++    from app.features.trip.models.trip_assignment import TripAssignment  # noqa: F401
+     from app.features.trip_attendance.models.trip_attendance import (
+         TripAttendance,  # noqa: F401
+     )
+diff --git a/app/features/attendance/models/attend.py b/app/features/attendance/models/attend.py
+index 14c2883..bcd07d6 100644
+--- a/app/features/attendance/models/attend.py
++++ b/app/features/attendance/models/attend.py
+@@ -52,7 +52,7 @@ class Attend(Base):
+     user_assignment_id = Column(
+         Integer,
+         ForeignKey(
+-            "user_assignments.id",
++            "user_assigns.id",
+             name="fk_attends_user_assignment",
+             ondelete="RESTRICT",
+         ),
+diff --git a/app/features/follow_up/models/follow_up.py b/app/features/follow_up/models/follow_up.py
+index 75e7012..ce5e757 100644
+--- a/app/features/follow_up/models/follow_up.py
++++ b/app/features/follow_up/models/follow_up.py
+@@ -66,7 +66,7 @@ class FollowUp(Base):
+     teacher_assignment_id = Column(
+         Integer,
+         ForeignKey(
+-            "user_assignments.id",
++            "user_assigns.id",
+             name="fk_follow_ups_teacher_assignment",
+             ondelete="RESTRICT",
+         ),
+@@ -76,7 +76,7 @@ class FollowUp(Base):
+     boy_assignment_id = Column(
+         Integer,
+         ForeignKey(
+-            "user_assignments.id",
++            "user_assigns.id",
+             name="fk_follow_ups_boy_assignment",
+             ondelete="RESTRICT",
+         ),
 diff --git a/app/features/group/models/group.py b/app/features/group/models/group.py
-index a516878..d1e2d7e 100644
+index d1e2d7e..0b8af38 100644
 --- a/app/features/group/models/group.py
 +++ b/app/features/group/models/group.py
-@@ -1,4 +1,12 @@
--from sqlalchemy import Column, DateTime, ForeignKey, Integer, UniqueConstraint, func
+@@ -54,7 +54,7 @@ class Group(Base):
+     teacher_assignment_id = Column(
+         Integer,
+         ForeignKey(
+-            "user_assignments.id",
++            "user_assigns.id",
+             name="fk_groups_teacher_assignment",
+             ondelete="CASCADE",
+         ),
+@@ -63,7 +63,7 @@ class Group(Base):
+     boy_assignment_id = Column(
+         Integer,
+         ForeignKey(
+-            "user_assignments.id",
++            "user_assigns.id",
+             name="fk_groups_boy_assignment",
+             ondelete="CASCADE",
+         ),
+diff --git a/app/features/servant_trip/schemas/servant_trip.py b/app/features/servant_trip/schemas/servant_trip.py
+index ead4667..29b05e7 100644
+--- a/app/features/servant_trip/schemas/servant_trip.py
++++ b/app/features/servant_trip/schemas/servant_trip.py
+@@ -8,6 +8,9 @@ from app.schemas.base import ORMResponse
+ class ServantTripCreate(BaseModel):
+     name: str = Field(..., max_length=200)
+     cost: int = Field(..., ge=0, description="قيمة الاشتراك لكل خادم بالجنيه")
++    class_ids: list[int] | None = Field(
++        None, description="الفصول المستهدفة برحلة الخدام"
++    )
+     created_at: date | None = None
+     status: str | None = "active"
+ 
+@@ -32,6 +35,7 @@ class ServantTripCreate(BaseModel):
+ class ServantTripUpdate(BaseModel):
+     name: str | None = Field(None, max_length=200)
+     cost: int | None = Field(None, ge=0)
++    class_ids: list[int] | None = None
+     created_at: date | None = None
+     status: str | None = None
+ 
+@@ -61,3 +65,5 @@ class ServantTripResponse(ORMResponse):
+     created_at: date
+     status: str
+     recorded_by: int | None = None
++    target_type: str | None = None
++    class_ids: list[int] = Field(default_factory=list)
+diff --git a/app/features/servant_trip/services.py b/app/features/servant_trip/services.py
+index fe7cc02..457521e 100644
+--- a/app/features/servant_trip/services.py
++++ b/app/features/servant_trip/services.py
+@@ -1,25 +1,21 @@
+-"""Church-wide servant trips and their payment ledger."""
+-from __future__ import annotations
++"""Compatibility services for servant trips now stored in trips/subscriptions."""
+ 
+-from datetime import date, datetime, timedelta
++from __future__ import annotations
+ 
+ from fastapi import HTTPException, status
++from sqlalchemy import or_
+ from sqlalchemy.orm import Query, joinedload
+ 
+ from app.core.data.base import BaseService
+ from app.core.data.common import (
+-    apply_update,
+-    commit,
+-    ensure_my_church,
+-    ensure_roles,
++    assignment_ids_for_teachers,
++    ensure_manager,
+     get_or_404,
++    my_class_ids,
+     scope_church,
+-    MANAGERS,
+-)
+-from app.features.servant_trip.models.servant_trip import ServantTrip
+-from app.features.servant_trip.models.servant_trip_subscription import (
+-    ServantTripSubscription,
++    teacher_ids_for_persons,
+ )
++from app.features.school_class.models.school_class import SchoolClass
+ from app.features.servant_trip.schemas.servant_trip import (
+     ServantTripCreate,
+     ServantTripUpdate,
+@@ -30,34 +26,57 @@ from app.features.servant_trip.schemas.servant_trip_subscription import (
+     ServantTripSummary,
+     ServantTripTotal,
+ )
++from app.features.subscription.models.subscription import Subscription
++from app.features.subscription.schemas.subscription import (
++    SubscriptionCreate,
++    SubscriptionUpdate,
++)
++from app.features.subscription.services import SubscriptionService
+ from app.features.teacher.models.teacher import Teacher
++from app.features.trip.models.trip import Trip
++from app.features.trip.models.trip_assignment import TripAssignment
++from app.features.trip.schemas.trip import TripCreate, TripUpdate
++from app.features.trip.services import TripService
+ from app.features.user.models.user import User
++from app.features.user_assignment.models.user_assignment import UserAssignment
+ from app.models.enums import SubscriptionTypeEnum
+ 
+ 
+ class ServantTripService(BaseService):
+-    """Manage trips visible to all managers in a church, not one class."""
+-
+-    def _require_manager(self) -> None:
+-        ensure_roles(self.user, *MANAGERS)
+-
+-    def query(self) -> Query:
+-        return scope_church(
+-            self.db.query(ServantTrip), ServantTrip, self.user
++    """Keep the former /servant-trips API backed by unified trips."""
++
++    def _query(self) -> Query:
++        query = (
++            scope_church(
++                self.db.query(Trip)
++                .outerjoin(TripAssignment, TripAssignment.trip_id == Trip.id),
++                Trip,
++                self.user,
++            )
++            .filter(
++                or_(
++                    Trip.target_type == "teacher",
++                    TripAssignment.target_type == "teacher",
++                )
++            )
+         )
++        mine = my_class_ids(self.db, self.user)
++        if mine is not None:
++            query = query.filter(
++                or_(Trip.class_id.in_(mine), TripAssignment.class_id.in_(mine))
++            )
++        return query.distinct()
+ 
+-    def list(self, status_filter: str | None = "active") -> list[ServantTrip]:
+-        self._require_manager()
+-        query = self.query()
++    def list(self, status_filter: str | None = "active") -> list[Trip]:
++        ensure_manager(self.user)
++        query = self._query()
+         if status_filter in ("active", "inactive"):
+-            query = query.filter(ServantTrip.status == status_filter)
+-        return query.order_by(
+-            ServantTrip.created_at.desc(), ServantTrip.id.desc()
+-        ).all()
++            query = query.filter(Trip.status == status_filter)
++        return query.order_by(Trip.created_at.desc(), Trip.id.desc()).all()
+ 
+-    def get(self, trip_id: int) -> ServantTrip:
+-        self._require_manager()
+-        trip = self.query().filter(ServantTrip.id == trip_id).first()
++    def get(self, trip_id: int) -> Trip:
++        ensure_manager(self.user)
++        trip = self._query().filter(Trip.id == trip_id).first()
+         if trip is None:
+             raise HTTPException(
+                 status_code=status.HTTP_404_NOT_FOUND,
+@@ -65,291 +84,266 @@ class ServantTripService(BaseService):
+             )
+         return trip
+ 
+-    def create(self, data: ServantTripCreate) -> ServantTrip:
+-        self._require_manager()
+-        church_id = self.church_for()
+-        created_at = data.created_at or date.today()
+-        self._ensure_no_duplicate(data.name, created_at, church_id)
+-        trip = ServantTrip(
+-            church_id=church_id,
++    def create(self, data: ServantTripCreate) -> Trip:
++        ensure_manager(self.user)
++        class_ids = list(dict.fromkeys(data.class_ids or []))
++        if not class_ids:
++            scoped = my_class_ids(self.db, self.user)
++            if scoped is None:
++                churches = getattr(self.user, "selected_church_id", None)
++                churches = churches or self.user.church_id
++                if churches is None:
++                    raise HTTPException(
++                        status_code=status.HTTP_400_BAD_REQUEST,
++                        detail="اختر كنيسة أو أرسل class_ids لإنشاء رحلة الخدام.",
++                    )
++                classes = self.db.query(SchoolClass.id)
++                classes = classes.filter(SchoolClass.church_id == churches)
++                class_ids = [row[0] for row in classes.order_by(SchoolClass.id)]
++            else:
++                class_ids = scoped
++        if not class_ids:
++            raise HTTPException(
++                status_code=status.HTTP_400_BAD_REQUEST,
++                detail="يجب ربط رحلة الخدام بفصل واحد على الأقل.",
++            )
++        primary_class_id = class_ids[0]
++        trip_data = TripCreate(
+             name=data.name,
+             cost=data.cost,
+-            created_at=created_at,
+-            status=data.status or "active",
+-            recorded_by=self.user_id,
++            class_id=primary_class_id,
++            class_ids=class_ids,
++            target_type="teacher",
++            created_at=data.created_at,
++            status=data.status,
+         )
+-        self.db.add(trip)
+-        commit(self.db, f"Servant trip create name={data.name}")
++        trip = TripService(self.db, self.user).create(trip_data)
+         return trip
+ 
+-    def update(self, trip_id: int, data: ServantTripUpdate) -> ServantTrip:
++    def update(self, trip_id: int, data: ServantTripUpdate) -> Trip:
+         trip = self.get(trip_id)
+-        new_name = (data.name or "").strip() or trip.name
+-        new_date = data.created_at if data.created_at is not None else trip.created_at
+-        if (new_name, new_date) != (trip.name, trip.created_at):
+-            self._ensure_no_duplicate(
+-                new_name, new_date, trip.church_id, exclude_id=trip.id
+-            )
+-        apply_update(trip, data, strip=("name",))
+-        commit(self.db, f"Servant trip update id={trip_id}")
+-        return trip
++        update_data = TripUpdate(
++            name=data.name,
++            cost=data.cost,
++            class_id=None,
++            class_ids=data.class_ids,
++            target_type="teacher",
++            created_at=data.created_at,
++            status=data.status,
++        )
++        return TripService(self.db, self.user).update(trip_id, update_data)
+ 
+     def delete(self, trip_id: int) -> None:
+-        trip = self.get(trip_id)
+-        self.db.delete(trip)
+-        commit(self.db, f"Servant trip delete id={trip_id}")
+-
+-    def _ensure_no_duplicate(
+-        self,
+-        name: str,
+-        created_at: date,
+-        church_id: int,
+-        exclude_id: int | None = None,
+-    ) -> None:
+-        query = self.db.query(ServantTrip).filter(
+-            ServantTrip.church_id == church_id,
+-            ServantTrip.name == name,
+-            ServantTrip.created_at == created_at,
+-        )
+-        if exclude_id is not None:
+-            query = query.filter(ServantTrip.id != exclude_id)
+-        if query.first() is not None:
+-            raise HTTPException(
+-                status_code=status.HTTP_409_CONFLICT,
+-                detail="رحلة للخدام بهذا الاسم والتاريخ موجودة بالفعل.",
+-            )
++        self.get(trip_id)
++        TripService(self.db, self.user).delete(trip_id)
+ 
+ 
+ class ServantTripSubscriptionService(BaseService):
+-    """Manage church-wide servant payment records and summaries."""
++    """Compatibility API for servant ledger rows in the unified subscriptions table."""
+ 
+     def _require_manager(self) -> None:
+-        ensure_roles(self.user, *MANAGERS)
++        ensure_manager(self.user)
+ 
+-    def query(self) -> Query:
+-        return scope_church(
+-            self.db.query(ServantTripSubscription),
+-            ServantTripSubscription,
+-            self.user,
+-        )
+-
+-    @staticmethod
+-    def _with_names(query: Query) -> Query:
+-        return query.options(
+-            joinedload(ServantTripSubscription.teacher),
+-            joinedload(ServantTripSubscription.trip),
+-            joinedload(ServantTripSubscription.creator).joinedload(User.teacher),
+-        )
++    def _trip(self, trip_id: int) -> Trip:
++        return ServantTripService(self.db, self.user).get(trip_id)
+ 
+-    def list(self) -> list[ServantTripSubscription]:
+-        self._require_manager()
++    def _query(self) -> Query:
+         return (
+-            self._with_names(self.query())
+-            .order_by(
+-                ServantTripSubscription.created_at.desc(),
+-                ServantTripSubscription.id.desc(),
++            scope_church(
++                self.db.query(Subscription), Subscription, self.user
++            )
++            .join(Trip, Subscription.trip_id == Trip.id)
++            .filter(
++                or_(
++                    Trip.target_type == "teacher",
++                    Trip.assignments.any(TripAssignment.target_type == "teacher"),
++                )
+             )
+-            .all()
+         )
+ 
+-    def get(self, subscription_id: int) -> ServantTripSubscription:
+-        self._require_manager()
+-        subscription = (
+-            self._with_names(self.query())
+-            .filter(ServantTripSubscription.id == subscription_id)
+-            .first()
++    def _with_names(self, query: Query) -> Query:
++        return query.options(
++            joinedload(Subscription.boy_assignment).joinedload(
++                UserAssignment.person
++            ),
++            joinedload(Subscription.trip),
++            joinedload(Subscription.creator).joinedload(User.teacher),
+         )
+-        if subscription is None:
+-            raise HTTPException(
+-                status_code=status.HTTP_404_NOT_FOUND,
+-                detail="اشتراك الخادم في الرحلة غير موجود.",
+-            )
+-        return subscription
+ 
+-    def get_for_trip(self, trip_id: int) -> list[ServantTripSubscription]:
++    def list(self) -> list[dict]:
++        self._require_manager()
++        rows = self._with_names(self._query()).order_by(
++            Subscription.created_at.desc(), Subscription.id.desc()
++        ).all()
++        return [self._response(row) for row in rows]
++
++    def get_for_trip(self, trip_id: int) -> list[dict]:
+         self._trip(trip_id)
+-        return (
+-            self._with_names(self.query())
+-            .filter(ServantTripSubscription.trip_id == trip_id)
+-            .order_by(
+-                ServantTripSubscription.created_at.desc(),
+-                ServantTripSubscription.id.desc(),
+-            )
+-            .all()
+-        )
++        rows = self._with_names(self._query()).filter(
++            Subscription.trip_id == trip_id
++        ).order_by(Subscription.created_at.desc(), Subscription.id.desc()).all()
++        return [self._response(row) for row in rows]
+ 
+-    def create(
+-        self, data: ServantTripSubscriptionCreate
+-    ) -> ServantTripSubscription:
++    def create(self, data: ServantTripSubscriptionCreate) -> dict:
+         self._require_manager()
+         trip = self._trip(data.trip_id)
+-        teacher = get_or_404(self.db, Teacher, data.teacher_id, "Servant")
+-        ensure_my_church(self.db, self.user, teacher.church_id)
+-        if teacher.church_id != trip.church_id:
+-            raise HTTPException(
+-                status_code=status.HTTP_403_FORBIDDEN,
+-                detail="الخادم والرحلة يجب أن يكونا في نفس الكنيسة.",
++        row = SubscriptionService(self.db, self.user).create(
++            SubscriptionCreate(
++                teacher_id=data.teacher_id,
++                trip_id=trip.id,
++                type=data.type,
++                value=data.value,
++                note=data.note,
++                date=data.date,
++                created_at=data.created_at,
+             )
+-
+-        created_at = data.created_at or datetime.utcnow()
+-        duplicate = (
+-            self.db.query(ServantTripSubscription)
+-            .filter(
+-                ServantTripSubscription.teacher_id == teacher.id,
+-                ServantTripSubscription.trip_id == trip.id,
+-                ServantTripSubscription.value == data.value,
+-                ServantTripSubscription.created_at
+-                >= created_at - timedelta(minutes=2),
+-                ServantTripSubscription.created_at
+-                <= created_at + timedelta(minutes=2),
+-            )
+-            .first()
+         )
+-        if duplicate is not None:
+-            raise HTTPException(
+-                status_code=status.HTTP_409_CONFLICT,
+-                detail="تم تسجيل هذا المبلغ للخادم في الرحلة خلال الدقيقتين الماضيتين.",
+-            )
++        return self._response(row, teacher_id=data.teacher_id)
+ 
+-        summary = self._summary_for(trip, teacher)
+-        if data.type == SubscriptionTypeEnum.CHARGE:
+-            if data.value > summary.remaining:
+-                raise HTTPException(
+-                    status_code=status.HTTP_400_BAD_REQUEST,
+-                    detail=f"المبلغ أكبر من الباقي عليه ({summary.remaining} جنيه).",
+-                )
+-        elif data.value > summary.total_charged:
++    def update(
++        self, subscription_id: int, data: ServantTripSubscriptionUpdate
++    ) -> dict:
++        self._require_manager()
++        row = self._query().filter(Subscription.id == subscription_id).first()
++        if row is None:
+             raise HTTPException(
+-                status_code=status.HTTP_400_BAD_REQUEST,
+-                detail=(
+-                    "لا يمكن استرداد أكثر مما دفعه الخادم مسبقاً "
+-                    f"({summary.total_charged} جنيه)."
+-                ),
++                status_code=status.HTTP_404_NOT_FOUND,
++                detail="اشتراك الخادم في الرحلة غير موجود.",
+             )
+-
+-        subscription = ServantTripSubscription(
+-            church_id=trip.church_id,
+-            teacher_id=teacher.id,
+-            trip_id=trip.id,
+-            type=SubscriptionTypeEnum(data.type),
+-            value=data.value,
+-            note=data.note,
+-            date=data.date or date.today(),
+-            created_at=created_at,
+-            created_by=self.user_id,
+-        )
+-        self.db.add(subscription)
+-        commit(
+-            self.db,
+-            f"Servant trip subscription create teacher={teacher.id} trip={trip.id}",
++        updated = SubscriptionService(self.db, self.user).update(
++            subscription_id,
++            SubscriptionUpdate(
++                type=data.type,
++                value=data.value,
++                note=data.note,
++                date=data.date,
++                created_at=data.created_at,
++            ),
+         )
+-        return self.get(subscription.id)
+-
+-    def update(
+-        self, subscription_id: int, data: ServantTripSubscriptionUpdate
+-    ) -> ServantTripSubscription:
+-        subscription = self.get(subscription_id)
+-        apply_update(subscription, data)
+-        if data.type is not None:
+-            subscription.type = SubscriptionTypeEnum(data.type)
+-        commit(self.db, f"Servant trip subscription update id={subscription_id}")
+-        return subscription
++        return self._response(updated)
+ 
+     def delete(self, subscription_id: int) -> None:
+-        subscription = self.get(subscription_id)
+-        self.db.delete(subscription)
+-        commit(self.db, f"Servant trip subscription delete id={subscription_id}")
++        self._require_manager()
++        row = self._query().filter(Subscription.id == subscription_id).first()
++        if row is None:
++            raise HTTPException(
++                status_code=status.HTTP_404_NOT_FOUND,
++                detail="اشتراك الخادم في الرحلة غير موجود.",
++            )
++        SubscriptionService(self.db, self.user).delete(subscription_id)
+ 
+     def get_totals(self, trip_id: int) -> list[ServantTripTotal]:
+-        trip = self._trip(trip_id)
+-        summaries = self._trip_summaries(trip)
+         return [
+             ServantTripTotal(
+-                teacher_id=item.teacher_id,
+-                teacher_name=item.teacher_name,
+-                total_paid=item.total_paid,
++                teacher_id=row.teacher_id,
++                teacher_name=row.teacher_name,
++                total_paid=row.total_paid,
+             )
+-            for item in summaries
+-            if item.total_paid > 0
++            for row in self._summaries(trip_id)
++            if row.total_paid > 0
+         ]
+ 
+     def get_trip_summary(self, trip_id: int) -> list[ServantTripSummary]:
+-        return self._trip_summaries(self._trip(trip_id))
++        return self._summaries(trip_id)
+ 
+     def get_servant_summary(
+         self, trip_id: int, teacher_id: int
+     ) -> ServantTripSummary:
+         trip = self._trip(trip_id)
+-        teacher = get_or_404(self.db, Teacher, teacher_id, "Servant")
+-        ensure_my_church(self.db, self.user, teacher.church_id)
+-        if teacher.church_id != trip.church_id:
+-            raise HTTPException(
+-                status_code=status.HTTP_404_NOT_FOUND,
+-                detail="الخادم غير موجود في نطاق الرحلة.",
+-            )
+-        return self._summary_for(trip, teacher)
+-
+-    def _trip(self, trip_id: int) -> ServantTrip:
+-        return ServantTripService(self.db, self.user).get(trip_id)
++        assignment_ids = assignment_ids_for_teachers(
++            self.db, [teacher_id], role_name="TEACHER"
++        )
++        for assignment_id in assignment_ids:
++            assignment = self.db.get(UserAssignment, assignment_id)
++            if (
++                assignment is not None
++                and assignment.church_id == trip.church_id
++                and assignment.class_id in (trip.class_ids or [trip.class_id])
++            ):
++                return self._summary(trip, assignment, teacher_id)
++        raise HTTPException(
++            status_code=status.HTTP_404_NOT_FOUND,
++            detail="الخادم غير موجود في نطاق الرحلة.",
++        )
+ 
+-    def _trip_summaries(self, trip: ServantTrip) -> list[ServantTripSummary]:
+-        teachers = (
+-            self.db.query(Teacher)
+-            .filter(Teacher.church_id == trip.church_id)
+-            .order_by(Teacher.teacher_name)
++    def _summaries(self, trip_id: int) -> list[ServantTripSummary]:
++        trip = self._trip(trip_id)
++        class_ids = trip.class_ids or [trip.class_id]
++        rows = (
++            self.db.query(UserAssignment)
++            .join(UserAssignment.role)
++            .filter(
++                UserAssignment.church_id == trip.church_id,
++                UserAssignment.class_id.in_(class_ids),
++                UserAssignment.role.has(name="TEACHER"),
++                UserAssignment.is_active.isnot(False),
++            )
++            .order_by(UserAssignment.id)
+             .all()
+         )
+-        subscriptions = (
+-            self.db.query(ServantTripSubscription)
+-            .filter(ServantTripSubscription.trip_id == trip.id)
+-            .all()
++        person_to_teacher = teacher_ids_for_persons(
++            self.db, [row.person_id for row in rows]
+         )
+-        by_teacher: dict[int, list[ServantTripSubscription]] = {}
+-        for subscription in subscriptions:
+-            by_teacher.setdefault(subscription.teacher_id, []).append(subscription)
+-        return [
+-            self._summary_for(trip, teacher, by_teacher.get(teacher.id, []))
+-            for teacher in teachers
+-        ]
+-
+-    def _summary_for(
+-        self,
+-        trip: ServantTrip,
+-        teacher: Teacher,
+-        subscriptions: list[ServantTripSubscription] | None = None,
++        summaries = []
++        for assignment in rows:
++            teacher_id = person_to_teacher.get(assignment.person_id)
++            if teacher_id is not None:
++                summaries.append(self._summary(trip, assignment, teacher_id))
++        return summaries
++
++    def _summary(
++        self, trip: Trip, assignment: UserAssignment, teacher_id: int
+     ) -> ServantTripSummary:
+-        if subscriptions is None:
+-            subscriptions = (
+-                self.db.query(ServantTripSubscription)
+-                .filter(
+-                    ServantTripSubscription.trip_id == trip.id,
+-                    ServantTripSubscription.teacher_id == teacher.id,
+-                )
+-                .all()
++        teacher = get_or_404(self.db, Teacher, teacher_id, "Servant")
++        subscriptions = (
++            self.db.query(Subscription)
++            .filter(
++                Subscription.trip_id == trip.id,
++                Subscription.boy_assignment_id == assignment.id,
+             )
+-        total_charged = sum(
+-            row.value
+-            for row in subscriptions
+-            if row.type == SubscriptionTypeEnum.CHARGE
++            .all()
+         )
+-        total_recovered = sum(
+-            row.value
+-            for row in subscriptions
+-            if row.type == SubscriptionTypeEnum.RECOVER
++        charged = sum(
++            row.value for row in subscriptions if row.type == SubscriptionTypeEnum.CHARGE
+         )
+-        total_paid = total_charged - total_recovered
++        recovered = sum(
++            row.value for row in subscriptions if row.type == SubscriptionTypeEnum.RECOVER
++        )
++        total_paid = charged - recovered
+         return ServantTripSummary(
+             teacher_id=teacher.id,
+             teacher_name=teacher.teacher_name,
+             trip_id=trip.id,
+             trip_name=trip.name,
+             trip_cost=trip.cost,
+-            total_charged=total_charged,
+-            total_recovered=total_recovered,
++            total_charged=charged,
++            total_recovered=recovered,
+             total_paid=total_paid,
+             remaining=trip.cost - total_paid,
+-            registered=total_charged > 0
+-            or any(
++            registered=any(
+                 row.type == SubscriptionTypeEnum.CHARGE for row in subscriptions
+             ),
+         )
++
++    def _response(
++        self, row: Subscription, teacher_id: int | None = None
++    ) -> dict:
++        if teacher_id is None and row.boy_assignment is not None:
++            matches = teacher_ids_for_persons(
++                self.db, [row.boy_assignment.person_id]
++            )
++            teacher_id = matches.get(row.boy_assignment.person_id)
++        teacher = self.db.get(Teacher, teacher_id) if teacher_id is not None else None
++        return {
++            "id": row.id,
++            "teacher_id": teacher_id,
++            "teacher_name": teacher.teacher_name if teacher is not None else row.teacher_name,
++            "trip_id": row.trip_id,
++            "trip_name": row.trip.name if row.trip is not None else None,
++            "type": row.type,
++            "value": row.value,
++            "created_at": row.created_at,
++            "created_by": row.created_by,
++            "created_by_name": row.created_by_name,
++            "note": row.note,
++        }
+diff --git a/app/features/subscription/models/subscription.py b/app/features/subscription/models/subscription.py
+index 0191da4..a90bb4f 100644
+--- a/app/features/subscription/models/subscription.py
++++ b/app/features/subscription/models/subscription.py
+@@ -30,6 +30,8 @@ class Subscription(Base):
+     __table_args__ = (
+         Index("ix_subscriptions_trip_id_boy_id", "trip_id", "boy_id"),
+         Index("ix_subscriptions_boy_id_created_at", "boy_id", "created_at"),
++        Index("ix_subscriptions_boy_assignment", "boy_assignment_id"),
++        Index("ix_subscriptions_teacher_assignment", "teacher_assignment_id"),
+     )
+ 
+     id = Column(Integer, primary_key=True, index=True)
+@@ -42,9 +44,27 @@ class Subscription(Base):
+     boy_id = Column(
+         Integer,
+         ForeignKey("boys.id", ondelete="RESTRICT"),
+-        nullable=False,
++        nullable=True,
+         index=True,
+     )
++    boy_assignment_id = Column(
++        Integer,
++        ForeignKey(
++            "user_assigns.id",
++            name="fk_subscriptions_boy_assignment",
++            ondelete="RESTRICT",
++        ),
++        nullable=True,
++    )
++    teacher_assignment_id = Column(
++        Integer,
++        ForeignKey(
++            "user_assigns.id",
++            name="fk_subscriptions_teacher_assignment",
++            ondelete="RESTRICT",
++        ),
++        nullable=True,
++    )
+     trip_id = Column(
+         Integer,
+         ForeignKey("trips.id", ondelete="RESTRICT"),
+@@ -77,11 +97,27 @@ class Subscription(Base):
+     boy = relationship("Boy", back_populates="subscriptions")
+     trip = relationship("Trip", back_populates="subscriptions")
+     creator = relationship("User", back_populates="subscriptions")
++    boy_assignment = relationship(
++        "UserAssignment", foreign_keys=[boy_assignment_id]
++    )
++    teacher_assignment = relationship(
++        "UserAssignment", foreign_keys=[teacher_assignment_id]
++    )
+ 
+     # Display helpers - the response shapes read these without extra joins.
+     @property
+     def boy_name(self) -> str | None:
+-        return self.boy.boy_name if self.boy else None
++        if self.boy is not None:
++            return self.boy.boy_name
++        if self.boy_assignment is not None and self.boy_assignment.person is not None:
++            return self.boy_assignment.person.full_name
++        return None
++
++    @property
++    def teacher_name(self) -> str | None:
++        if self.boy_assignment is not None and self.boy_assignment.person is not None:
++            return self.boy_assignment.person.full_name
++        return None
+ 
+     @property
+     def trip_name(self) -> str | None:
+diff --git a/app/features/subscription/schemas/subscription.py b/app/features/subscription/schemas/subscription.py
+index a75fa1d..41c6730 100644
+--- a/app/features/subscription/schemas/subscription.py
++++ b/app/features/subscription/schemas/subscription.py
+@@ -11,7 +11,9 @@ SubscriptionType = Literal["charge", "recover"]
+ 
+ class SubscriptionCreate(BaseModel):
+     """تسجيل حركة مالية لولد في رحلة."""
+-    boy_id: int = Field(..., description="معرف الولد")
++    boy_id: int | None = Field(None, description="معرف الولد (للتوافق مع الطلبات القديمة)")
++    teacher_id: int | None = Field(None, description="معرف الخادم المستهدف في رحلة خدام")
++    boy_assignment_id: int | None = Field(None, description="assignment الشخص المشترك")
+     trip_id: int = Field(..., description="معرف الرحلة")
+     type: SubscriptionType = Field(
+         "charge", description="charge = مصروف، recover = استرداد"
+@@ -48,7 +50,10 @@ class SubscriptionUpdate(BaseModel):
+ 
+ class SubscriptionResponse(ORMResponse):
+     id: int
+-    boy_id: int
++    boy_id: int | None = None
++    boy_assignment_id: int | None = None
++    teacher_assignment_id: int | None = None
++    teacher_name: str | None = None
+     trip_id: int
+     type: SubscriptionTypeEnum
+     value: int
+diff --git a/app/features/subscription/services.py b/app/features/subscription/services.py
+index f960159..52e85e2 100644
+--- a/app/features/subscription/services.py
++++ b/app/features/subscription/services.py
+@@ -9,17 +9,25 @@ from sqlalchemy.orm import Query, joinedload
+ from app.core.data.base import BaseService
+ from app.core.data.common import (
+     apply_update,
++    assignment_ids_for_boys,
++    assignment_ids_for_teachers,
+     commit,
+     ensure_boy_access,
+     ensure_my_church,
+     my_class_ids,
++    person_id_for_user,
+     scope_church,
+ )
+ from app.features.boy.models.boy import Boy
++from app.features.person.models.person import Person
++from app.features.role.models.role import Role
+ from app.models.enums import RoleEnum, SubscriptionTypeEnum
+ from app.features.subscription.models.subscription import Subscription
+ from app.features.trip.models.trip import Trip
++from app.features.trip.models.trip_assignment import TripAssignment
++from app.features.teacher.models.teacher import Teacher
+ from app.features.user.models.user import User
++from app.features.user_assignment.models.user_assignment import UserAssignment
+ from app.features.subscription.schemas.subscription import (
+     BoyTripSummary,
+     BoyTripTotal,
+@@ -40,16 +48,24 @@ class SubscriptionService(BaseService):
+ 
+     # ------------------------------------------------------------- read
+     def query(self) -> Query:
+-        """كل اشتراكات الفصول التي يراها الدخول (مقسمة على الفصل عبر Boy)."""
++        """اشتراكات الأشخاص المحددين عن طريق assignment."""
+         q = scope_church(
+             self.db.query(Subscription), Subscription, self.user
+-        ).join(Boy, Subscription.boy_id == Boy.id)
++        ).outerjoin(Boy, Subscription.boy_id == Boy.id).outerjoin(
++            UserAssignment, Subscription.boy_assignment_id == UserAssignment.id
++        )
+         # A boy login only ever reads his own payments, even inside his class.
+         if self.user.role == RoleEnum.USER:
+-            return q.filter(Subscription.boy_id == self.user.boy_id)
++            person_id = person_id_for_user(self.db, self.user)
++            return q.filter(
++                (Subscription.boy_id == self.user.boy_id)
++                | (UserAssignment.person_id == person_id)
++            )
+         mine = my_class_ids(self.db, self.user)
+         if mine is not None:
+-            q = q.filter(Boy.class_id.in_(mine))
++            q = q.filter(
++                (Boy.class_id.in_(mine)) | (UserAssignment.class_id.in_(mine))
++            )
+         return q
+ 
+     @staticmethod
+@@ -57,6 +73,12 @@ class SubscriptionService(BaseService):
+         """Eager-load everything the response names (boy, trip, recorder)."""
+         return query.options(
+             joinedload(Subscription.boy),
++            joinedload(Subscription.boy_assignment).joinedload(
++                UserAssignment.person
++            ),
++            joinedload(Subscription.teacher_assignment).joinedload(
++                UserAssignment.person
++            ),
+             joinedload(Subscription.trip),
+             joinedload(Subscription.creator).joinedload(User.teacher),
+             joinedload(Subscription.creator).joinedload(User.boy),
+@@ -89,21 +111,29 @@ class SubscriptionService(BaseService):
+ 
+     # ------------------------------------------------------------- write
+     def create(self, data: SubscriptionCreate) -> Subscription:
+-        boy = self.db.get(Boy, data.boy_id)
+-        if boy is None:
+-            raise HTTPException(
+-                status_code=status.HTTP_404_NOT_FOUND,
+-                detail="الولد غير موجود.",
+-            )
+         trip = self.db.get(Trip, data.trip_id)
+         if trip is None:
+             raise HTTPException(
+                 status_code=status.HTTP_404_NOT_FOUND,
+                 detail="الرحلة غير موجودة.",
+             )
+-        # Church first: both ends of the payment must be in the caller's church.
+-        ensure_boy_access(self.db, self.user, boy)
+         ensure_my_church(self.db, self.user, trip.church_id)
++        assignment = self._subject_assignment(data, trip)
++        if assignment.church_id != trip.church_id:
++            raise HTTPException(
++                status_code=status.HTTP_400_BAD_REQUEST,
++                detail="الشخص والرحلة يجب أن يكونا في نفس الكنيسة.",
++            )
++        self._ensure_trip_assignment(trip, assignment)
++        ensure_my_church(self.db, self.user, assignment.church_id)
++        if assignment.class_id is not None and not (
++            self.user.role == RoleEnum.SUPER_ADMIN
++            or assignment.class_id in (my_class_ids(self.db, self.user) or [])
++        ):
++            raise HTTPException(
++                status_code=status.HTTP_403_FORBIDDEN,
++                detail="لا يمكنك إدارة اشتراكات هذا الفصل.",
++            )
+ 
+         # ----------------------------- الصلاحيات: فقط سوبر أديمن، أديمن، خادم
+         if self.user.role not in (RoleEnum.SUPER_ADMIN, RoleEnum.ABONA, RoleEnum.ADMIN, RoleEnum.GENERAL_ADMIN, RoleEnum.TEACHER):
+@@ -114,7 +144,7 @@ class SubscriptionService(BaseService):
+ 
+         # السوبر أديمن غير مقيد بفصل؛ الأديمن والخادم مقيدون بفصلهم فقط
+         if self.user.role in (RoleEnum.ABONA, RoleEnum.ADMIN, RoleEnum.GENERAL_ADMIN, RoleEnum.TEACHER):
+-            if boy.class_id not in my_class_ids(self.db, self.user):
++            if assignment.class_id not in (my_class_ids(self.db, self.user) or []):
+                 raise HTTPException(
+                     status_code=status.HTTP_403_FORBIDDEN,
+                     detail="يمكنك إضافة اشتراكات لأولاد فصلك فقط.",
+@@ -127,7 +157,7 @@ class SubscriptionService(BaseService):
+         duplicate = (
+             self.db.query(Subscription)
+             .filter(
+-                Subscription.boy_id == data.boy_id,
++                Subscription.boy_assignment_id == assignment.id,
+                 Subscription.trip_id == data.trip_id,
+                 Subscription.value == data.value,
+                 Subscription.created_at >= created_at - timedelta(minutes=2),
+@@ -143,7 +173,7 @@ class SubscriptionService(BaseService):
+ 
+         # ----------------------------- validation قبل الحفظ
+         # Get boy's summary to check balance
+-        boy_summary = self.get_boy_trip_summary(trip.id, data.boy_id)
++        boy_summary = self._assignment_summary(trip, assignment)
+ 
+         if data.type == SubscriptionTypeEnum.CHARGE:
+             # حالة الدفع: لا يُسمح بمبلغ أكبر من الباقي عليه
+@@ -161,8 +191,10 @@ class SubscriptionService(BaseService):
+                 )
+ 
+         sub = Subscription(
+-            church_id=self.church_for(class_id=boy.class_id, person=boy),
++            church_id=assignment.church_id,
+             boy_id=data.boy_id,
++            boy_assignment_id=assignment.id,
++            teacher_assignment_id=self._actor_assignment(trip, assignment.class_id),
+             trip_id=data.trip_id,
+             type=SubscriptionTypeEnum(data.type),
+             value=data.value,
+@@ -174,14 +206,14 @@ class SubscriptionService(BaseService):
+         self.db.add(sub)
+         commit(
+             self.db,
+-            f"Subscription create boy={data.boy_id} trip={data.trip_id}",
++            f"Subscription create assignment={assignment.id} trip={data.trip_id}",
+         )
+         return self.get(sub.id)
+ 
+     def update(self, sub_id: int, data: SubscriptionUpdate) -> Subscription:
+         sub = self.get(sub_id)  # مقسّم على الفصول تلقائيًا
+ 
+-        boy = self.db.get(Boy, sub.boy_id)
++        assignment = sub.boy_assignment
+         # ----------------------------- الصلاحيات: فقط سوبر أديمن، أديمن، خادم
+         if self.user.role not in (RoleEnum.SUPER_ADMIN, RoleEnum.ABONA, RoleEnum.ADMIN, RoleEnum.GENERAL_ADMIN, RoleEnum.TEACHER):
+             raise HTTPException(
+@@ -191,7 +223,9 @@ class SubscriptionService(BaseService):
+ 
+         # السوبر أديمن غير مقيد بفصل؛ الأديمن والخادم مقيدون بفصلهم فقط
+         if self.user.role in (RoleEnum.ABONA, RoleEnum.ADMIN, RoleEnum.GENERAL_ADMIN, RoleEnum.TEACHER):
+-            if boy.class_id not in my_class_ids(self.db, self.user):
++            if assignment is None or assignment.class_id not in (
++                my_class_ids(self.db, self.user) or []
++            ):
+                 raise HTTPException(
+                     status_code=status.HTTP_403_FORBIDDEN,
+                     detail="يمكنك تعديل اشتراكات أولاد فصلك فقط.",
+@@ -215,8 +249,10 @@ class SubscriptionService(BaseService):
+ 
+         # السوبر أديمن غير مقيد بفصل؛ الأديمن والخادم مقيدون بفصلهم فقط
+         if self.user.role in (RoleEnum.ABONA, RoleEnum.ADMIN, RoleEnum.GENERAL_ADMIN, RoleEnum.TEACHER):
+-            boy = self.db.get(Boy, sub.boy_id)
+-            if boy.class_id not in my_class_ids(self.db, self.user):
++            assignment = sub.boy_assignment
++            if assignment is None or assignment.class_id not in (
++                my_class_ids(self.db, self.user) or []
++            ):
+                 raise HTTPException(
+                     status_code=status.HTTP_403_FORBIDDEN,
+                     detail="يمكنك حذف اشتراكات أولاد فصلك فقط.",
+@@ -225,6 +261,211 @@ class SubscriptionService(BaseService):
+         self.db.delete(sub)
+         commit(self.db, f"Subscription delete id={sub_id}")
+ 
++    def _subject_assignment(
++        self, data: SubscriptionCreate, trip: Trip
++    ) -> UserAssignment:
++        supplied = sum(
++            value is not None
++            for value in (data.boy_assignment_id, data.boy_id, data.teacher_id)
++        )
++        if supplied != 1:
++            raise HTTPException(
++                status_code=status.HTTP_400_BAD_REQUEST,
++                detail="Send exactly one of boy_assignment_id, boy_id, or teacher_id.",
++            )
++
++        target_type = trip.target_type or "boy"
++        if data.boy_assignment_id is not None:
++            assignment = self.db.get(UserAssignment, data.boy_assignment_id)
++            if assignment is None:
++                raise HTTPException(
++                    status_code=status.HTTP_404_NOT_FOUND,
++                    detail="Assignment الشخص غير موجود.",
++                )
++        elif target_type == "teacher":
++            if data.teacher_id is None:
++                raise HTTPException(
++                    status_code=status.HTTP_400_BAD_REQUEST,
++                    detail="يجب إرسال teacher_id لرحلة الخدام.",
++                )
++            teacher = self.db.get(Teacher, data.teacher_id)
++            if teacher is None:
++                raise HTTPException(
++                    status_code=status.HTTP_404_NOT_FOUND,
++                    detail="الخادم غير موجود.",
++                )
++            ensure_my_church(self.db, self.user, teacher.church_id)
++            ids = assignment_ids_for_teachers(
++                self.db, [teacher.id], role_name="TEACHER"
++            )
++            assignment = next(
++                (
++                    self.db.get(UserAssignment, value)
++                    for value in ids
++                    if self.db.get(UserAssignment, value) is not None
++                    and self.db.get(UserAssignment, value).class_id
++                    in self._trip_class_ids(trip)
++                ),
++                None,
++            )
++            if assignment is None:
++                raise HTTPException(
++                    status_code=status.HTTP_400_BAD_REQUEST,
++                    detail="الخادم ليس لديه assignment في فصل الرحلة.",
++                )
++        else:
++            if data.boy_id is None:
++                raise HTTPException(
++                    status_code=status.HTTP_400_BAD_REQUEST,
++                    detail="يجب إرسال boy_id لرحلة الأولاد.",
++                )
++            boy = self.db.get(Boy, data.boy_id)
++            if boy is None:
++                raise HTTPException(
++                    status_code=status.HTTP_404_NOT_FOUND,
++                    detail="الولد غير موجود.",
++                )
++            ensure_boy_access(self.db, self.user, boy)
++            ids = assignment_ids_for_boys(
++                self.db, [boy.id], role_name="BOY"
++            )
++            assignment = next(
++                (
++                    self.db.get(UserAssignment, value)
++                    for value in ids
++                    if self.db.get(UserAssignment, value) is not None
++                    and self.db.get(UserAssignment, value).class_id
++                    in self._trip_class_ids(trip)
++                ),
++                None,
++            )
++            if assignment is None:
++                raise HTTPException(
++                    status_code=status.HTTP_400_BAD_REQUEST,
++                    detail="الولد ليس لديه assignment في فصل الرحلة.",
++                )
++
++        role = self.db.get(Role, assignment.role_id) if assignment.role_id else None
++        expected_role = "TEACHER" if target_type == "teacher" else "BOY"
++        if role is None or role.name != expected_role:
++            raise HTTPException(
++                status_code=status.HTTP_400_BAD_REQUEST,
++                detail=f"الـ assignment يجب أن يكون بدور {expected_role}.",
++            )
++        if assignment.class_id is None or assignment.is_active is False:
++            raise HTTPException(
++                status_code=status.HTTP_400_BAD_REQUEST,
++                detail="الـ assignment غير نشط أو غير مرتبط بفصل.",
++            )
++        return assignment
++
++    def _ensure_trip_assignment(
++        self, trip: Trip, assignment: UserAssignment
++    ) -> None:
++        target_type = trip.target_type or "boy"
++        assigned = (
++            self.db.query(TripAssignment.id)
++            .filter(
++                TripAssignment.trip_id == trip.id,
++                TripAssignment.class_id == assignment.class_id,
++                TripAssignment.target_type == target_type,
++            )
++            .first()
++        )
++        has_config = (
++            self.db.query(TripAssignment.id)
++            .filter(TripAssignment.trip_id == trip.id)
++            .first()
++        )
++        if assigned is None and (
++            has_config is not None or assignment.class_id not in self._trip_class_ids(trip)
++        ):
++            raise HTTPException(
++                status_code=status.HTTP_400_BAD_REQUEST,
++                detail="الرحلة غير مخصصة لهذا الفصل ونوع الشخص.",
++            )
++
++    def _trip_class_ids(self, trip: Trip) -> list[int]:
++        assignments = (
++            self.db.query(TripAssignment.class_id)
++            .filter(
++                TripAssignment.trip_id == trip.id,
++                TripAssignment.target_type == (trip.target_type or "boy"),
++            )
++            .all()
++        )
++        return [row[0] for row in assignments] or [trip.class_id]
++
++    def _actor_assignment(self, trip: Trip, class_id: int) -> int:
++        person_id = person_id_for_user(self.db, self.user)
++        if person_id is None:
++            raise HTTPException(
++                status_code=status.HTTP_400_BAD_REQUEST,
++                detail="حسابك غير مرتبط بشخص ولا يوجد assignment للتسجيل.",
++            )
++        candidates = (
++            self.db.query(UserAssignment)
++            .filter(
++                UserAssignment.person_id == person_id,
++                (UserAssignment.church_id == trip.church_id)
++                | UserAssignment.church_id.is_(None),
++                (UserAssignment.class_id == class_id)
++                | UserAssignment.class_id.is_(None),
++                UserAssignment.is_active.isnot(False),
++            )
++            .all()
++        )
++        candidates.sort(
++            key=lambda row: (
++                row.class_id != class_id,
++                row.church_id is None,
++                row.role_id is None,
++                row.id,
++            )
++        )
++        if not candidates:
++            raise HTTPException(
++                status_code=status.HTTP_400_BAD_REQUEST,
++                detail="لا يوجد لك assignment مناسب لتسجيل الاشتراك.",
++            )
++        return candidates[0].id
++
++    def _assignment_summary(
++        self, trip: Trip, assignment: UserAssignment
++    ) -> BoyTripSummary:
++        rows = (
++            self.db.query(Subscription)
++            .filter(
++                Subscription.trip_id == trip.id,
++                Subscription.boy_assignment_id == assignment.id,
++            )
++            .all()
++        )
++        charged = sum(
++            row.value for row in rows if row.type == SubscriptionTypeEnum.CHARGE
++        )
++        recovered = sum(
++            row.value for row in rows if row.type == SubscriptionTypeEnum.RECOVER
++        )
++        total_paid = charged - recovered
++        person_name = (
++            assignment.person.full_name if assignment.person is not None else "Person"
++        )
++        return BoyTripSummary(
++            boy_id=assignment.id,
++            boy_name=person_name,
++            trip_id=trip.id,
++            trip_name=trip.name,
++            trip_cost=trip.cost,
++            total_charged=charged,
++            total_recovered=recovered,
++            total_paid=total_paid,
++            remaining=trip.cost - total_paid,
++            registered=any(
++                row.type == SubscriptionTypeEnum.CHARGE for row in rows
++            ),
++        )
++
+     # ------------------------------------------------------------- report
+     def get_boy_totals(self, trip_id: int) -> list[BoyTripTotal]:
+         """مجموع ما دفعه كل ولد في رحلة (مصروف ناقص استرداد)."""
+@@ -237,7 +478,8 @@ class SubscriptionService(BaseService):
+ 
+         ensure_my_church(self.db, self.user, trip.church_id)
+         mine = my_class_ids(self.db, self.user)
+-        if mine is not None and trip.class_id not in mine:
++        target_classes = self._trip_class_ids(trip)
++        if mine is not None and not set(target_classes).intersection(mine):
+             raise HTTPException(
+                 status_code=status.HTTP_403_FORBIDDEN,
+                 detail="يمكنك عرض totals فقط لرحلة فصلك.",
+@@ -250,7 +492,7 @@ class SubscriptionService(BaseService):
+         )
+         boys_in_class = (
+             self.db.query(Boy)
+-            .filter(Boy.class_id == trip.class_id)
++            .filter(Boy.class_id.in_(target_classes))
+             .order_by(Boy.boy_name)
+             .all()
+         )
+@@ -313,7 +555,8 @@ class SubscriptionService(BaseService):
+ 
+         ensure_my_church(self.db, self.user, trip.church_id)
+         mine = my_class_ids(self.db, self.user)
+-        if mine is not None and trip.class_id not in mine:
++        target_classes = self._trip_class_ids(trip)
++        if mine is not None and not set(target_classes).intersection(mine):
+             raise HTTPException(
+                 status_code=status.HTTP_403_FORBIDDEN,
+                 detail="يمكنك عرض ملخص فقط لرحلة فصلك.",
+@@ -326,7 +569,7 @@ class SubscriptionService(BaseService):
+         )
+         boys_in_class = (
+             self.db.query(Boy)
+-            .filter(Boy.class_id == trip.class_id)
++            .filter(Boy.class_id.in_(target_classes))
+             .order_by(Boy.boy_name)
+             .all()
+         )
+@@ -358,7 +601,8 @@ class SubscriptionService(BaseService):
+ 
+         ensure_my_church(self.db, self.user, trip.church_id)
+         mine = my_class_ids(self.db, self.user)
+-        if mine is not None and trip.class_id not in mine:
++        target_classes = self._trip_class_ids(trip)
++        if mine is not None and boy.class_id not in mine:
+             raise HTTPException(
+                 status_code=status.HTTP_403_FORBIDDEN,
+                 detail="يمكنك عرض ملخص فقط لرحلة فصلك.",
+@@ -376,7 +620,7 @@ class SubscriptionService(BaseService):
+             RoleEnum.GENERAL_ADMIN,
+             RoleEnum.ABONA,
+         ):
+-            if boy.class_id not in mine:
++            if boy.class_id not in target_classes or boy.class_id not in mine:
+                 raise HTTPException(
+                     status_code=status.HTTP_403_FORBIDDEN,
+                     detail="يمكنك عرض ملخص فقط لأولاد فصلك.",
+diff --git a/app/features/task_value/models/task_value.py b/app/features/task_value/models/task_value.py
+index ec0882e..732bdb6 100644
+--- a/app/features/task_value/models/task_value.py
++++ b/app/features/task_value/models/task_value.py
+@@ -67,7 +67,7 @@ class TaskValue(Base):
+     boy_assignment_id = Column(
+         Integer,
+         ForeignKey(
+-            "user_assignments.id",
++            "user_assigns.id",
+             name="fk_task_values_boy_assignment",
+             ondelete="RESTRICT",
+         ),
+diff --git a/app/features/teacher_check/models/teacher_check.py b/app/features/teacher_check/models/teacher_check.py
+index be77088..2cba69d 100644
+--- a/app/features/teacher_check/models/teacher_check.py
++++ b/app/features/teacher_check/models/teacher_check.py
+@@ -51,7 +51,7 @@ class TeacherCheck(Base):
+     teacher_assignment_id = Column(
+         Integer,
+         ForeignKey(
+-            "user_assignments.id",
++            "user_assigns.id",
+             name="fk_teacher_checks_assignment",
+             ondelete="RESTRICT",
+         ),
+diff --git a/app/features/team/models/team_assignment.py b/app/features/team/models/team_assignment.py
+index f7bd8ea..c4103ea 100644
+--- a/app/features/team/models/team_assignment.py
++++ b/app/features/team/models/team_assignment.py
+@@ -17,12 +17,6 @@ class TeamAssignment(Base):
+     )
+ 
+     id = Column(Integer, primary_key=True, index=True)
+-    church_id = Column(
+-        Integer,
+-        ForeignKey("churches.id", ondelete="RESTRICT"),
+-        nullable=False,
+-        index=True,
+-    )
+     team_id = Column(
+         Integer,
+         ForeignKey("teams.id", ondelete="CASCADE"),
+@@ -30,12 +24,11 @@ class TeamAssignment(Base):
+     )
+     assignment_id = Column(
+         Integer,
+-        ForeignKey("user_assignments.id", ondelete="CASCADE"),
++        ForeignKey("user_assigns.id", ondelete="CASCADE"),
+         nullable=False,
+         index=True,
+     )
+     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+ 
+-    church = relationship("Church")
+     team = relationship("Team", back_populates="assignments")
+     assignment = relationship("UserAssignment")
+diff --git a/app/features/team/schemas/team_member.py b/app/features/team/schemas/team_member.py
+index e981062..6d6ba63 100644
+--- a/app/features/team/schemas/team_member.py
++++ b/app/features/team/schemas/team_member.py
+@@ -37,7 +37,6 @@ class TeamMemberUnassign(BaseModel):
+ 
+ class TeamMemberResponse(ORMResponse):
+     id: int
+-    church_id: int
+     team_id: int
+     assignment_id: int
+     boy_id: int
+diff --git a/app/features/team/schemas/team_teacher.py b/app/features/team/schemas/team_teacher.py
+index d8d3373..c480f90 100644
+--- a/app/features/team/schemas/team_teacher.py
++++ b/app/features/team/schemas/team_teacher.py
+@@ -37,7 +37,6 @@ class TeamTeacherUnassign(BaseModel):
+ 
+ class TeamTeacherResponse(ORMResponse):
+     id: int
+-    church_id: int
+     team_id: int
+     assignment_id: int
+     teacher_id: int
+diff --git a/app/features/team/services/team_member.py b/app/features/team/services/team_member.py
+index 983f6d5..c6d1254 100644
+--- a/app/features/team/services/team_member.py
++++ b/app/features/team/services/team_member.py
+@@ -37,8 +37,13 @@ class TeamMemberService(BaseService):
+     def query(self) -> Query:
+         ensure_staff(self.user)
+         query = (
+-            scope_church(self.db.query(TeamAssignment), TeamAssignment, self.user)
+-            .join(Team, TeamAssignment.team_id == Team.id)
++            scope_church(
++                self.db.query(TeamAssignment).join(
++                    Team, TeamAssignment.team_id == Team.id
++                ),
++                Team,
++                self.user,
++            )
+             .join(UserAssignment, TeamAssignment.assignment_id == UserAssignment.id)
+             .join(Role, UserAssignment.role_id == Role.id)
+             .filter(Role.name == "BOY")
+@@ -70,7 +75,6 @@ class TeamMemberService(BaseService):
+         row = TeamAssignment(
+             team_id=team.id,
+             assignment_id=assignment_id,
+-            church_id=team.church_id,
+         )
+         self.db.add(row)
+         commit(self.db, f"Team member add team={team.id} boy={boy.id}")
+@@ -98,7 +102,6 @@ class TeamMemberService(BaseService):
+                 TeamAssignment(
+                     team_id=team.id,
+                     assignment_id=assignment_id,
+-                    church_id=team.church_id,
+                 )
+             )
+             added += 1
+@@ -120,7 +123,6 @@ class TeamMemberService(BaseService):
+         boy = self._boy(boy_id, team)
+         row.team_id = team.id
+         row.assignment_id = self._assignment_id(boy, team)
+-        row.church_id = team.church_id
+         commit(self.db, f"Team member update id={row_id}")
+         return self._serialize([row])[0]
+ 
+@@ -222,7 +224,6 @@ class TeamMemberService(BaseService):
+         return [
+             {
+                 "id": row.id,
+-                "church_id": row.church_id,
+                 "team_id": row.team_id,
+                 "assignment_id": row.assignment_id,
+                 "boy_id": boy_ids[row.assignment.person_id],
+diff --git a/app/features/team/services/team_teacher.py b/app/features/team/services/team_teacher.py
+index 65ffb79..f3792b4 100644
+--- a/app/features/team/services/team_teacher.py
++++ b/app/features/team/services/team_teacher.py
+@@ -36,8 +36,13 @@ class TeamTeacherService(BaseService):
+     def query(self) -> Query:
+         ensure_staff(self.user)
+         query = (
+-            scope_church(self.db.query(TeamAssignment), TeamAssignment, self.user)
+-            .join(Team, TeamAssignment.team_id == Team.id)
++            scope_church(
++                self.db.query(TeamAssignment).join(
++                    Team, TeamAssignment.team_id == Team.id
++                ),
++                Team,
++                self.user,
++            )
+             .join(UserAssignment, TeamAssignment.assignment_id == UserAssignment.id)
+             .join(Role, UserAssignment.role_id == Role.id)
+             .filter(Role.name == "TEACHER")
+@@ -69,7 +74,6 @@ class TeamTeacherService(BaseService):
+         row = TeamAssignment(
+             team_id=team.id,
+             assignment_id=assignment_id,
+-            church_id=team.church_id,
+         )
+         self.db.add(row)
+         commit(self.db, f"Team teacher add team={team.id} teacher={servant.id}")
+@@ -97,7 +101,6 @@ class TeamTeacherService(BaseService):
+                 TeamAssignment(
+                     team_id=team.id,
+                     assignment_id=assignment_id,
+-                    church_id=team.church_id,
+                 )
+             )
+             added += 1
+@@ -123,7 +126,6 @@ class TeamTeacherService(BaseService):
+         servant = self._teacher(teacher_id, team)
+         row.team_id = team.id
+         row.assignment_id = self._assignment_id(servant, team)
+-        row.church_id = team.church_id
+         commit(self.db, f"Team teacher update id={row_id}")
+         return self._serialize([row])[0]
+ 
+@@ -226,7 +228,6 @@ class TeamTeacherService(BaseService):
+         return [
+             {
+                 "id": row.id,
+-                "church_id": row.church_id,
+                 "team_id": row.team_id,
+                 "assignment_id": row.assignment_id,
+                 "teacher_id": teacher_ids[row.assignment.person_id],
+diff --git a/app/features/trip/models/trip.py b/app/features/trip/models/trip.py
+index 4a07cd2..1a8a8d1 100644
+--- a/app/features/trip/models/trip.py
++++ b/app/features/trip/models/trip.py
+@@ -1,6 +1,15 @@
+ from datetime import date
+ 
+-from sqlalchemy import Column, Date, DateTime, ForeignKey, Integer, String, func
 +from sqlalchemy import (
++    CheckConstraint,
 +    Column,
++    Date,
 +    DateTime,
 +    ForeignKey,
-+    Index,
 +    Integer,
-+    UniqueConstraint,
++    String,
 +    func,
 +)
  from sqlalchemy.orm import relationship
  
  from app.db.database import Base
-@@ -7,7 +15,7 @@ TABLE = "groups"
- 
- 
- class Group(Base):
--    """Servant follow-up group membership: one row per (teacher, boy).
-+    """Servant follow-up group membership: one row per assignment pair.
- 
-     No ``class_id`` here - the class is reachable through both sides
-     (teacher -> class, boy -> class).
-@@ -15,7 +23,13 @@ class Group(Base):
- 
-     __tablename__ = TABLE
-     __table_args__ = (
--        UniqueConstraint("teacher_id", "boy_id", name="uq_groups_teacher_id_boy_id"),
-+        UniqueConstraint(
-+            "teacher_assignment_id",
-+            "boy_assignment_id",
-+            name="uq_groups_teacher_assignment_boy_assignment",
-+        ),
-+        Index("ix_groups_boy_assignment", "boy_assignment_id"),
-+        Index("ix_groups_teacher_assignment", "teacher_assignment_id"),
-     )
- 
-     id = Column(Integer, primary_key=True, index=True)
-@@ -37,6 +51,24 @@ class Group(Base):
-         nullable=False,
-         index=True,
-     )
-+    teacher_assignment_id = Column(
-+        Integer,
-+        ForeignKey(
-+            "user_assignments.id",
-+            name="fk_groups_teacher_assignment",
-+            ondelete="CASCADE",
-+        ),
-+        nullable=True,
-+    )
-+    boy_assignment_id = Column(
-+        Integer,
-+        ForeignKey(
-+            "user_assignments.id",
-+            name="fk_groups_boy_assignment",
-+            ondelete="CASCADE",
-+        ),
-+        nullable=True,
-+    )
-     created_at = Column(
-         DateTime(timezone=True),
-         nullable=False,
-@@ -47,6 +79,10 @@ class Group(Base):
-     church = relationship("Church")
-     teacher = relationship("Teacher", back_populates="groups")
-     boy = relationship("Boy", back_populates="groups")
-+    teacher_assignment = relationship(
-+        "UserAssignment", foreign_keys=[teacher_assignment_id]
-+    )
-+    boy_assignment = relationship("UserAssignment", foreign_keys=[boy_assignment_id])
- 
-     def __repr__(self) -> str:
-         return f"<Group id={self.id} teacher_id={self.teacher_id} boy_id={self.boy_id}>"
-diff --git a/app/features/group/schemas/group.py b/app/features/group/schemas/group.py
-index 68e6ebf..d5ad0e4 100644
---- a/app/features/group/schemas/group.py
-+++ b/app/features/group/schemas/group.py
-@@ -22,4 +22,6 @@ class GroupResponse(ORMResponse):
-     id: int
-     teacher_id: int
-     boy_id: int
-+    teacher_assignment_id: int | None = None
-+    boy_assignment_id: int | None = None
-     created_at: datetime
-diff --git a/app/features/group/services.py b/app/features/group/services.py
-index 758357a..baa72c2 100644
---- a/app/features/group/services.py
-+++ b/app/features/group/services.py
-@@ -13,6 +13,7 @@ from app.core.data.base import BaseService
- from app.core.data.common import (
-     annotate_follow_ups,
-     assignment_ids_for_boys,
-+    assignment_ids_for_teachers,
-     commit,
-     ensure_boy_access,
-     ensure_manager,
-@@ -170,22 +171,56 @@ class GroupsService(BaseService):
-         the previous row is dropped before the new one is added."""
-         ensure_manager(self.user)
-         servant = get_or_404(self.db, Teacher, teacher_id, "Servant")
--        self.ensure_class(servant.class_id)
- 
-         assigned = 0
-         for boy_id in dict.fromkeys(boy_ids):  # de-dupe, keep order
-             boy = get_or_404(self.db, Boy, boy_id, "Boy")
-             ensure_boy_access(self.db, self.user, boy)
--            if boy.class_id != servant.class_id:
-+            self.ensure_class(boy.class_id)
-+            boy_assignment_ids = assignment_ids_for_boys(
-+                self.db, [boy.id], boy.class_id
-+            )
-+            teacher_assignment_ids = assignment_ids_for_teachers(
-+                self.db, [servant.id], boy.class_id
-+            )
-+            if not boy_assignment_ids or not teacher_assignment_ids:
-                 raise HTTPException(
-                     status_code=status.HTTP_400_BAD_REQUEST,
--                    detail=f"Boy '{boy.boy_name}' is not in the servant's class.",
-+                    detail=(
-+                        f"Boy '{boy.boy_name}' or servant "
-+                        f"'{servant.teacher_name}' has no assignment in that class."
-+                    ),
-                 )
--            self._unfile(boy.id)
-+            boy_assignment_id = boy_assignment_ids[0]
-+            teacher_assignment_id = teacher_assignment_ids[0]
-+            boy_assignment = get_or_404(
-+                self.db, UserAssignment, boy_assignment_id, "Boy assignment"
-+            )
-+            teacher_assignment = get_or_404(
-+                self.db,
-+                UserAssignment,
-+                teacher_assignment_id,
-+                "Teacher assignment",
-+            )
-+            if (
-+                boy_assignment.church_id != boy.church_id
-+                or teacher_assignment.church_id != boy.church_id
-+                or boy_assignment.class_id != boy.class_id
-+                or teacher_assignment.class_id != boy.class_id
-+                or boy_assignment.is_active is False
-+                or teacher_assignment.is_active is False
-+            ):
-+                raise HTTPException(
-+                    status_code=status.HTTP_400_BAD_REQUEST,
-+                    detail="Both assignments must be active in the boy's church and class.",
-+                )
-+            self._unfile(boy_assignment_id)
-             self.db.add(
-                 Group(
-                     teacher_id=servant.id,
-                     boy_id=boy.id,
-+                    teacher_assignment_id=teacher_assignment_id,
-+                    boy_assignment_id=boy_assignment_id,
-                     church_id=self.church_for(
-                         class_id=boy.class_id, person=boy
-                     ),
-@@ -206,7 +241,11 @@ class GroupsService(BaseService):
-         for boy_id in dict.fromkeys(boy_ids):
-             boy = get_or_404(self.db, Boy, boy_id, "Boy")
-             ensure_boy_access(self.db, self.user, boy)
--            removed += self._unfile(boy.id)
-+            assignment_ids = assignment_ids_for_boys(
-+                self.db, [boy.id], boy.class_id
-+            )
-+            for assignment_id in assignment_ids:
-+                removed += self._unfile(assignment_id)
-         commit(self.db, f"Group unassign boys={removed}")
-         return {"removed": removed}
- 
-@@ -266,8 +305,10 @@ class GroupsService(BaseService):
-             )
-         ]
- 
--    def _unfile(self, boy_id: int) -> int:
--        return self.db.query(Group).filter(Group.boy_id == boy_id).delete(
-+    def _unfile(self, boy_assignment_id: int) -> int:
-+        return self.db.query(Group).filter(
-+            Group.boy_assignment_id == boy_assignment_id
-+        ).delete(
-             synchronize_session=False
-         )
- 
-diff --git a/app/features/teacher/models/teacher.py b/app/features/teacher/models/teacher.py
-index 62c910e..d9daaff 100644
---- a/app/features/teacher/models/teacher.py
-+++ b/app/features/teacher/models/teacher.py
-@@ -97,9 +97,6 @@ class Teacher(Base):
-     )
-     teacher_checks = relationship("TeacherCheck", back_populates="teacher")
-     task_values = relationship("TaskValue", back_populates="teacher")
--    team_assignments = relationship(
--        "TeamTeacher", back_populates="teacher", cascade="all, delete-orphan"
--    )
-     managed_classes = relationship(
-         "GeneralAdminClass", back_populates="teacher", cascade="all, delete-orphan"
-     )
-diff --git a/app/features/teacher_check/models/teacher_check.py b/app/features/teacher_check/models/teacher_check.py
-index 4820887..be77088 100644
---- a/app/features/teacher_check/models/teacher_check.py
-+++ b/app/features/teacher_check/models/teacher_check.py
-@@ -20,7 +20,7 @@ TABLE = "teacher_checks"
- 
- 
- class TeacherCheck(Base):
--    """Weekly check the amin runs over the servants of his class.
-+    """Weekly check the amin runs over a servant assignment in his class.
- 
-     ``class_id`` is a *historical snapshot* of the servant's class on ``date``.
- 
-@@ -32,6 +32,7 @@ class TeacherCheck(Base):
-     __table_args__ = (
-         UniqueConstraint("teacher_id", "date", name="uq_teacher_checks_teacher_id_date"),
-         Index("ix_teacher_checks_class_id_date", "class_id", "date"),
-+        Index("ix_teacher_checks_assignment", "teacher_assignment_id"),
-     )
- 
-     id = Column(Integer, primary_key=True, index=True)
-@@ -47,6 +48,15 @@ class TeacherCheck(Base):
-         nullable=False,
-         index=True,
-     )
-+    teacher_assignment_id = Column(
-+        Integer,
-+        ForeignKey(
-+            "user_assignments.id",
-+            name="fk_teacher_checks_assignment",
-+            ondelete="RESTRICT",
-+        ),
-+        nullable=True,
-+    )
-     class_id = Column(
-         Integer,
-         ForeignKey("classes.id", ondelete="RESTRICT"),
-@@ -77,6 +87,9 @@ class TeacherCheck(Base):
-     # Relationships
-     church = relationship("Church")
-     teacher = relationship("Teacher", back_populates="teacher_checks")
-+    teacher_assignment = relationship(
-+        "UserAssignment", foreign_keys=[teacher_assignment_id]
-+    )
-     class_ = relationship("SchoolClass", back_populates="teacher_checks")
-     recorder = relationship("User", back_populates="teacher_checks")
- 
-diff --git a/app/features/teacher_check/schemas/teacher_check.py b/app/features/teacher_check/schemas/teacher_check.py
-index e831396..6777083 100644
---- a/app/features/teacher_check/schemas/teacher_check.py
-+++ b/app/features/teacher_check/schemas/teacher_check.py
-@@ -14,6 +14,7 @@ class TeacherCheckCreate(BaseModel):
+@@ -17,6 +26,12 @@ class Trip(Base):
      """
  
-     teacher_id: int
-+    teacher_assignment_id: int | None = None
-     attend: bool = Field(..., description="Did he take the attendance?")
-     prepare: bool = Field(..., description="Did he prepare the lesson?")
-     liturgy: bool = Field(..., description="Did he attend the liturgy?")
-@@ -43,6 +44,7 @@ class TeacherCheckUpdate(BaseModel):
- class TeacherCheckResponse(ORMResponse):
-     id: int
-     teacher_id: int
-+    teacher_assignment_id: int | None = None
-     class_id: int
-     date: DateType
-     attend: bool
-@@ -59,6 +61,7 @@ class TeacherCheckItem(BaseModel):
-     """One servant's answers inside a whole-class review."""
+     __tablename__ = TABLE
++    __table_args__ = (
++        CheckConstraint(
++            "target_type IN ('boy', 'teacher')",
++            name="ck_trips_target_type",
++        ),
++    )
  
-     teacher_id: int
-+    teacher_assignment_id: int | None = None
-     attend: bool
-     prepare: bool
-     liturgy: bool
-diff --git a/app/features/teacher_check/services.py b/app/features/teacher_check/services.py
-index 203a9cc..936447c 100644
---- a/app/features/teacher_check/services.py
-+++ b/app/features/teacher_check/services.py
-@@ -1,11 +1,20 @@
- """Friday review the amin runs over the servants of his class."""
- from __future__ import annotations
- 
-+from fastapi import HTTPException, status
-+
- from app.core.data.base import WeeklySheetService
--from app.core.data.common import deny, ensure_teacher_access, scope_checks
-+from app.core.data.common import (
-+    assignment_ids_for_teachers,
-+    deny,
-+    ensure_teacher_access,
-+    get_or_404,
-+    scope_checks,
-+)
- from app.models.enums import RoleEnum
- from app.features.teacher.models.teacher import Teacher
- from app.features.teacher_check.models.teacher_check import TeacherCheck
-+from app.features.user_assignment.models.user_assignment import UserAssignment
- from app.features.teacher_check.schemas.teacher_check import (
-     TeacherCheckBulkCreate,
-     TeacherCheckCreate,
-@@ -42,6 +51,36 @@ class TeacherCheckService(WeeklySheetService):
-         self.ensure_manager()
-         self.ensure_class(teacher.class_id)
- 
-+    def _save(self, teacher: Teacher, data, action_date):
-+        record = super()._save(teacher, data, action_date)
-+        candidates = assignment_ids_for_teachers(
-+            self.db, [teacher.id], teacher.class_id
-+        )
-+        assignment_id = data.teacher_assignment_id
-+        if assignment_id is None:
-+            if len(candidates) != 1:
-+                raise HTTPException(
-+                    status_code=status.HTTP_400_BAD_REQUEST,
-+                    detail=(
-+                        "A teacher_assignment_id is required when the servant "
-+                        "does not have exactly one matching assignment."
-+                    ),
-+                )
-+            assignment_id = candidates[0]
-+        elif assignment_id not in candidates:
-+            raise HTTPException(
-+                status_code=status.HTTP_400_BAD_REQUEST,
-+                detail="The assignment does not belong to this servant and class.",
-+            )
-+
-+        assignment = get_or_404(
-+            self.db, UserAssignment, assignment_id, "Teacher assignment"
-+        )
-+        record.teacher_assignment_id = assignment.id
-+        record.class_id = assignment.class_id
-+        record.church_id = assignment.church_id
-+        return record
-+
-     # route-facing signatures, kept explicit for the type hints
-     def create(self, data: TeacherCheckCreate) -> TeacherCheck:
-         return super().create(data)
-diff --git a/app/features/team/models/team.py b/app/features/team/models/team.py
-index ecae73f..07c5c19 100644
---- a/app/features/team/models/team.py
-+++ b/app/features/team/models/team.py
-@@ -2,8 +2,8 @@
- 
- A team belongs to exactly one church and one class. The name only has to be
- unique inside that pair: two classes (or two churches) may both have a team
--called "فريق النور". Membership lives in the two link tables, never on this
--row, so a boy/servant can be added or removed without rewriting the team.
-+called "فريق النور". Membership lives in ``team_assignments``, never on this
-+row, so any role assignment can be added or removed without rewriting the team.
- """
- 
- from sqlalchemy import (
-@@ -58,21 +58,26 @@ class Team(Base):
-     # Relationships
-     church = relationship("Church")
-     class_ = relationship("SchoolClass", back_populates="teams")
--    members = relationship(
--        "TeamMember", back_populates="team", cascade="all, delete-orphan"
--    )
--    teachers = relationship(
--        "TeamTeacher", back_populates="team", cascade="all, delete-orphan"
-+    assignments = relationship(
-+        "TeamAssignment", back_populates="team", cascade="all, delete-orphan"
+     id = Column(Integer, primary_key=True, index=True)
+     church_id = Column(
+@@ -35,6 +50,7 @@ class Trip(Base):
      )
+     created_at = Column(Date, nullable=False, default=date.today, index=True)
+     status = Column(String(20), nullable=False, default='active', index=True)
++    target_type = Column(String(20), nullable=True)
+     recorded_by = Column(
+         Integer,
+         ForeignKey("users.id", ondelete="SET NULL"),
+@@ -48,9 +64,16 @@ class Trip(Base):
+     recorder = relationship("User", back_populates="trips")
+     subscriptions = relationship("Subscription", back_populates="trip")
+     trip_attendances = relationship("TripAttendance", back_populates="trip")
++    assignments = relationship(
++        "TripAssignment", back_populates="trip", cascade="all, delete-orphan"
++    )
  
-     # Display helpers - response schemas read these without extra joins.
-     @property
-     def member_count(self) -> int:
--        return len(self.members)
-+        return sum(
-+            row.assignment.role.name == "BOY"
-+            for row in self.assignments
-+            if row.assignment is not None and row.assignment.role is not None
+     def __repr__(self) -> str:
+         return (
+             f"<Trip id={self.id} name={self.name!r} "
+             f"class_id={self.class_id} date={self.created_at} cost={self.cost}>"
+-        )
+\ No newline at end of file
 +        )
- 
-     @property
-     def teacher_count(self) -> int:
--        return len(self.teachers)
-+        return sum(
-+            row.assignment.role.name == "TEACHER"
-+            for row in self.assignments
-+            if row.assignment is not None and row.assignment.role is not None
-+        )
- 
-     @property
-     def class_name(self) -> str | None:
-diff --git a/app/features/team/models/team_assignment.py b/app/features/team/models/team_assignment.py
-new file mode 100644
-index 0000000..f7bd8ea
---- /dev/null
-+++ b/app/features/team/models/team_assignment.py
-@@ -0,0 +1,41 @@
-+"""A person assignment linked to a team."""
 +
-+from sqlalchemy import Column, DateTime, ForeignKey, Integer, UniqueConstraint, func
++    @property
++    def class_ids(self) -> list[int]:
++        return sorted({assignment.class_id for assignment in self.assignments})
+\ No newline at end of file
+diff --git a/app/features/trip/models/trip_assignment.py b/app/features/trip/models/trip_assignment.py
+new file mode 100644
+index 0000000..f0bee60
+--- /dev/null
++++ b/app/features/trip/models/trip_assignment.py
+@@ -0,0 +1,48 @@
++"""Class and participant role targeted by a trip."""
++
++from sqlalchemy import (
++    CheckConstraint,
++    Column,
++    ForeignKey,
++    Index,
++    Integer,
++    String,
++    UniqueConstraint,
++)
 +from sqlalchemy.orm import relationship
 +
 +from app.db.database import Base
 +
 +
-+class TeamAssignment(Base):
-+    __tablename__ = "team_assignments"
++class TripAssignment(Base):
++    __tablename__ = "trip_assigns"
 +    __table_args__ = (
-+        UniqueConstraint(
-+            "team_id",
-+            "assignment_id",
-+            name="uq_team_assignments_team_assignment",
++        CheckConstraint(
++            "target_type IN ('boy', 'teacher')",
++            name="ck_trip_assigns_target_type",
 +        ),
++        UniqueConstraint(
++            "trip_id",
++            "class_id",
++            "target_type",
++            name="uq_trip_assigns_trip_class_target",
++        ),
++        Index("ix_trip_assigns_class", "class_id"),
 +    )
 +
 +    id = Column(Integer, primary_key=True, index=True)
-+    church_id = Column(
++    trip_id = Column(
 +        Integer,
-+        ForeignKey("churches.id", ondelete="RESTRICT"),
++        ForeignKey("trips.id", ondelete="CASCADE"),
 +        nullable=False,
 +        index=True,
 +    )
-+    team_id = Column(
++    class_id = Column(
 +        Integer,
-+        ForeignKey("teams.id", ondelete="CASCADE"),
++        ForeignKey("classes.id", ondelete="RESTRICT"),
 +        nullable=False,
 +    )
-+    assignment_id = Column(
-+        Integer,
-+        ForeignKey("user_assignments.id", ondelete="CASCADE"),
-+        nullable=False,
-+        index=True,
-+    )
-+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
++    target_type = Column(String(20), nullable=False)
 +
-+    church = relationship("Church")
-+    team = relationship("Team", back_populates="assignments")
-+    assignment = relationship("UserAssignment")
-diff --git a/app/features/team/models/team_member.py b/app/features/team/models/team_member.py
-deleted file mode 100644
-index 6177a17..0000000
---- a/app/features/team/models/team_member.py
-+++ /dev/null
-@@ -1,69 +0,0 @@
--"""Team membership - which boys belong to which team.
--
--One row per (team, boy). ``church_id`` is copied from the team so the usual
--church-first scope applies here too, exactly like ``groups``. The class is not
--stored: it is reachable through the team and is validated when the link is
--written.
--"""
--
--from sqlalchemy import (
--    Column,
--    DateTime,
--    ForeignKey,
--    Integer,
--    UniqueConstraint,
--    func,
--)
--from sqlalchemy.orm import relationship
--
--from app.db.database import Base
--
--TABLE = "team_members"
--
--
--class TeamMember(Base):
--    """ولد داخل فريق: صف واحد لكل (فريق، ولد)."""
--
--    __tablename__ = TABLE
--    __table_args__ = (
--        UniqueConstraint("team_id", "boy_id", name="uq_team_members_team_id_boy_id"),
--    )
--
--    id = Column(Integer, primary_key=True, index=True)
--    church_id = Column(
--        Integer,
--        ForeignKey("churches.id", ondelete="RESTRICT"),
--        nullable=False,
--        index=True,
--    )
--    team_id = Column(
--        Integer,
--        ForeignKey("teams.id", ondelete="CASCADE"),
--        nullable=False,
--        index=True,
--    )
--    boy_id = Column(
--        Integer,
--        ForeignKey("boys.id", ondelete="CASCADE"),
--        nullable=False,
--        index=True,
--    )
--    created_at = Column(
--        DateTime(timezone=True), nullable=False, server_default=func.now()
--    )
--
--    # Relationships
--    church = relationship("Church")
--    team = relationship("Team", back_populates="members")
--    boy = relationship("Boy", back_populates="team_memberships")
--
--    @property
--    def boy_name(self) -> str | None:
--        return self.boy.boy_name if self.boy is not None else None
--
--    @property
--    def team_name(self) -> str | None:
--        return self.team.team_name if self.team is not None else None
--
--    def __repr__(self) -> str:
--        return f"<TeamMember id={self.id} team_id={self.team_id} boy_id={self.boy_id}>"
-diff --git a/app/features/team/models/team_teacher.py b/app/features/team/models/team_teacher.py
-deleted file mode 100644
-index 6ee9deb..0000000
---- a/app/features/team/models/team_teacher.py
-+++ /dev/null
-@@ -1,73 +0,0 @@
--"""Team teachers - which servants are assigned to which team.
--
--One row per (team, teacher). Servants with no single class (the church-wide
--amin) may be attached; a class servant must belong to the team's class. The
--link is checked on write, not trusted from the client.
--"""
--
--from sqlalchemy import (
--    Column,
--    DateTime,
--    ForeignKey,
--    Integer,
--    UniqueConstraint,
--    func,
--)
--from sqlalchemy.orm import relationship
--
--from app.db.database import Base
--
--TABLE = "team_teachers"
--
--
--class TeamTeacher(Base):
--    """خادم داخل فريق: صف واحد لكل (فريق، خادم)."""
--
--    __tablename__ = TABLE
--    __table_args__ = (
--        UniqueConstraint(
--            "team_id", "teacher_id", name="uq_team_teachers_team_id_teacher_id"
--        ),
--    )
--
--    id = Column(Integer, primary_key=True, index=True)
--    church_id = Column(
--        Integer,
--        ForeignKey("churches.id", ondelete="RESTRICT"),
--        nullable=False,
--        index=True,
--    )
--    team_id = Column(
--        Integer,
--        ForeignKey("teams.id", ondelete="CASCADE"),
--        nullable=False,
--        index=True,
--    )
--    teacher_id = Column(
--        Integer,
--        ForeignKey("teachers.id", ondelete="CASCADE"),
--        nullable=False,
--        index=True,
--    )
--    created_at = Column(
--        DateTime(timezone=True), nullable=False, server_default=func.now()
--    )
--
--    # Relationships
--    church = relationship("Church")
--    team = relationship("Team", back_populates="teachers")
--    teacher = relationship("Teacher", back_populates="team_assignments")
--
--    @property
--    def teacher_name(self) -> str | None:
--        return self.teacher.teacher_name if self.teacher is not None else None
--
--    @property
--    def team_name(self) -> str | None:
--        return self.team.team_name if self.team is not None else None
--
--    def __repr__(self) -> str:
--        return (
--            f"<TeamTeacher id={self.id} team_id={self.team_id} "
--            f"teacher_id={self.teacher_id}>"
--        )
-diff --git a/app/features/team/schemas/team_member.py b/app/features/team/schemas/team_member.py
-index 59b5d2c..e981062 100644
---- a/app/features/team/schemas/team_member.py
-+++ b/app/features/team/schemas/team_member.py
-@@ -39,6 +39,7 @@ class TeamMemberResponse(ORMResponse):
-     id: int
-     church_id: int
-     team_id: int
-+    assignment_id: int
-     boy_id: int
-     boy_name: str | None = None
-     team_name: str | None = None
-diff --git a/app/features/team/schemas/team_teacher.py b/app/features/team/schemas/team_teacher.py
-index cf658a5..d8d3373 100644
---- a/app/features/team/schemas/team_teacher.py
-+++ b/app/features/team/schemas/team_teacher.py
-@@ -39,6 +39,7 @@ class TeamTeacherResponse(ORMResponse):
-     id: int
-     church_id: int
-     team_id: int
-+    assignment_id: int
-     teacher_id: int
-     teacher_name: str | None = None
-     team_name: str | None = None
-diff --git a/app/features/team/services/team.py b/app/features/team/services/team.py
-index cf74cab..0bb66ae 100644
---- a/app/features/team/services/team.py
-+++ b/app/features/team/services/team.py
-@@ -73,7 +73,7 @@ class TeamService(BaseService):
-             else team.church_id
-         )
-         if new_class_id != team.class_id or new_church_id != team.church_id:
--            if team.members or team.teachers:
-+            if team.assignments:
-                 raise HTTPException(
-                     status_code=status.HTTP_409_CONFLICT,
-                     detail="Move the team's boys and servants out first.",
-diff --git a/app/features/team/services/team_member.py b/app/features/team/services/team_member.py
-index a9a372d..983f6d5 100644
---- a/app/features/team/services/team_member.py
-+++ b/app/features/team/services/team_member.py
-@@ -1,4 +1,4 @@
--"""Boys assigned to a team (أولاد الفريق)."""
-+"""Boys assigned to a team through their BOY user assignment."""
++    trip = relationship("Trip", back_populates="assignments")
++    class_ = relationship("SchoolClass")
+diff --git a/app/features/trip/schemas/trip.py b/app/features/trip/schemas/trip.py
+index f8b2a8f..e73f379 100644
+--- a/app/features/trip/schemas/trip.py
++++ b/app/features/trip/schemas/trip.py
+@@ -20,8 +20,14 @@ class TripCreate(BaseModel):
+         description="قيمة الاشتراك بالجنيه لكل ولد",
+         examples=[50],
+     )
+-    class_id: int = Field(
+-        ..., description="الفصل الذي تنتمي له الرحلة (مفتاح خارجي لجدول الفصول)"
++    class_id: int | None = Field(
++        None, description="الفصل الأساسي للرحلة، ويُستخدم كافتراضي إذا لم تُرسل class_ids"
++    )
++    class_ids: list[int] | None = Field(
++        None, description="الفصول المستهدفة بالرحلة"
++    )
++    target_type: str = Field(
++        "boy", description="نوع المستهدف: boy أو teacher"
+     )
+     created_at: date | None = Field(
+         None,
+@@ -49,6 +55,14 @@ class TripCreate(BaseModel):
+             return value.strip() or value
+         return value
  
- from __future__ import annotations
++    @field_validator("target_type", mode="before")
++    @classmethod
++    def _validate_target_type(cls, value: object) -> str:
++        target_type = str(value or "boy").strip().lower()
++        if target_type not in ("boy", "teacher"):
++            raise ValueError("target_type must be 'boy' or 'teacher'.")
++        return target_type
++
  
-@@ -7,7 +7,8 @@ from sqlalchemy.orm import Query
+ class TripUpdate(BaseModel):
+     """تعديل جزئي للرحلة - كل الحقول اختيارية."""
+@@ -56,6 +70,8 @@ class TripUpdate(BaseModel):
+     name: str | None = Field(None, max_length=200)
+     cost: int | None = Field(None, ge=0)
+     class_id: int | None = None
++    class_ids: list[int] | None = None
++    target_type: str | None = None
+     created_at: date | None = None
+     status: str | None = Field(None, description="active أو inactive")
+ 
+@@ -76,11 +92,23 @@ class TripUpdate(BaseModel):
+             return value
+         return v
+ 
++    @field_validator("target_type", mode="before")
++    @classmethod
++    def _validate_target_type(cls, value: object) -> object:
++        if value is None:
++            return None
++        target_type = str(value).strip().lower()
++        if target_type not in ("boy", "teacher"):
++            raise ValueError("target_type must be 'boy' or 'teacher'.")
++        return target_type
++
+ 
+ class TripResponse(ORMResponse):
+     id: int
+     name: str
+     cost: int
+     class_id: int
++    class_ids: list[int] = Field(default_factory=list)
++    target_type: str | None = None
+     created_at: date
+     status: str
+\ No newline at end of file
+diff --git a/app/features/trip/services.py b/app/features/trip/services.py
+index cf32576..4df814d 100644
+--- a/app/features/trip/services.py
++++ b/app/features/trip/services.py
+@@ -4,18 +4,23 @@ from __future__ import annotations
+ from datetime import date
+ 
+ from fastapi import HTTPException, status
++from sqlalchemy import or_
+ from sqlalchemy.orm import Query
  
  from app.core.data.base import BaseService
  from app.core.data.common import (
--    apply_update,
-+    assignment_ids_for_boys,
-+    boy_ids_for_persons,
+     apply_update,
      commit,
-     ensure_boy_access,
-     ensure_manager,
-@@ -18,80 +19,86 @@ from app.core.data.common import (
-     scoped_team,
++    ensure_my_church,
+     is_unrestricted,
++    my_class_ids,
+     owner_class_id,
++    scope_church,
  )
- from app.features.boy.models.boy import Boy
-+from app.features.role.models.role import Role
- from app.features.team.models.team import Team
--from app.features.team.models.team_member import TeamMember
-+from app.features.team.models.team_assignment import TeamAssignment
- from app.features.team.schemas.team_member import (
-     TeamMemberBulkCreate,
-     TeamMemberCreate,
-     TeamMemberUnassign,
-     TeamMemberUpdate,
- )
-+from app.features.user_assignment.models.user_assignment import UserAssignment
+ from app.models.enums import RoleEnum
+ from app.features.school_class.models.school_class import SchoolClass
+ from app.features.trip.models.trip import Trip
++from app.features.trip.models.trip_assignment import TripAssignment
+ from app.features.trip.schemas.trip import TripCreate, TripUpdate
  
  
- class TeamMemberService(BaseService):
--    """read : staff inside the team's church/class scope
--    write: any amin inside the same scope
--    """
-+    """Compatibility API for boy memberships backed by team_assignments."""
+@@ -30,7 +35,21 @@ class TripService(BaseService):
+     """
  
      def query(self) -> Query:
-         ensure_staff(self.user)
--        query = scope_church(
--            self.db.query(TeamMember), TeamMember, self.user
--        ).join(Team, TeamMember.team_id == Team.id)
-+        query = (
-+            scope_church(self.db.query(TeamAssignment), TeamAssignment, self.user)
-+            .join(Team, TeamAssignment.team_id == Team.id)
-+            .join(UserAssignment, TeamAssignment.assignment_id == UserAssignment.id)
-+            .join(Role, UserAssignment.role_id == Role.id)
-+            .filter(Role.name == "BOY")
+-        return self.classes_query(Trip)
++        query = scope_church(
++            self.db.query(Trip)
++            .outerjoin(TripAssignment, TripAssignment.trip_id == Trip.id),
++            Trip,
++            self.user,
 +        )
-         mine = my_class_ids(self.db, self.user)
-         return query if mine is None else query.filter(Team.class_id.in_(mine))
- 
--    def list(self, team_id: int | None = None, boy_id: int | None = None) -> list[TeamMember]:
-+    def list(
-+        self, team_id: int | None = None, boy_id: int | None = None
-+    ) -> list[dict]:
-         query = self.query()
-         if team_id is not None:
--            self._team(team_id)  # 404 when the team is outside this scope
--            query = query.filter(TeamMember.team_id == team_id)
-+            self._team(team_id)
-+            query = query.filter(TeamAssignment.team_id == team_id)
-         if boy_id is not None:
--            query = query.filter(TeamMember.boy_id == boy_id)
--        return query.order_by(TeamMember.id).all()
-+            ids = assignment_ids_for_boys(self.db, [boy_id])
-+            query = query.filter(TeamAssignment.assignment_id.in_(ids))
-+        return self._serialize(query.order_by(TeamAssignment.id).all())
- 
--    def get(self, row_id: int) -> TeamMember:
--        row = self.query().filter(TeamMember.id == row_id).first()
--        if row is None:
--            raise HTTPException(
--                status_code=status.HTTP_404_NOT_FOUND,
--                detail=f"Team member {row_id} not found.",
--            )
--        return row
-+    def get(self, row_id: int) -> dict:
-+        row = self._row(row_id)
-+        return self._serialize([row])[0]
- 
--    def create(self, data: TeamMemberCreate) -> TeamMember:
-+    def create(self, data: TeamMemberCreate) -> dict:
-         ensure_manager(self.user)
-         team = self._team(data.team_id)
-         boy = self._boy(data.boy_id, team)
--        row = TeamMember(
-+        assignment_id = self._assignment_id(boy, team)
-+        row = TeamAssignment(
-             team_id=team.id,
--            boy_id=boy.id,
--            church_id=self.church_for(class_id=team.class_id, person=boy),
-+            assignment_id=assignment_id,
-+            church_id=team.church_id,
-         )
-         self.db.add(row)
-         commit(self.db, f"Team member add team={team.id} boy={boy.id}")
--        return row
-+        return self._serialize([row])[0]
- 
-     def bulk(self, data: TeamMemberBulkCreate) -> dict:
--        """Add the boys who are not in the team yet; duplicates are skipped."""
-         ensure_manager(self.user)
-         team = self._team(data.team_id)
-         wanted = list(dict.fromkeys(data.boy_ids))
-         added = 0
-         for boy_id in wanted:
-             boy = self._boy(boy_id, team)
-+            assignment_id = self._assignment_id(boy, team)
-             exists = (
--                self.db.query(TeamMember.id)
--                .filter(TeamMember.team_id == team.id, TeamMember.boy_id == boy.id)
-+                self.db.query(TeamAssignment.id)
-+                .filter(
-+                    TeamAssignment.team_id == team.id,
-+                    TeamAssignment.assignment_id == assignment_id,
++        class_ids = my_class_ids(self.db, self.user)
++        if class_ids is not None:
++            query = query.filter(
++                or_(
++                    Trip.class_id.in_(class_ids),
++                    TripAssignment.class_id.in_(class_ids),
 +                )
-                 .first()
-             )
-             if exists is not None:
-                 continue
-             self.db.add(
--                TeamMember(
-+                TeamAssignment(
-                     team_id=team.id,
--                    boy_id=boy.id,
--                    church_id=self.church_for(class_id=team.class_id, person=boy),
-+                    assignment_id=assignment_id,
-+                    church_id=team.church_id,
-                 )
-             )
-             added += 1
-@@ -103,30 +110,37 @@ class TeamMemberService(BaseService):
-             "skipped": len(data.boy_ids) - added,
-         }
- 
--    def update(self, row_id: int, data: TeamMemberUpdate) -> TeamMember:
--        row = self.get(row_id)
-+    def update(self, row_id: int, data: TeamMemberUpdate) -> dict:
-+        row = self._row(row_id)
-         ensure_manager(self.user)
-         team = self._team(data.team_id) if data.team_id is not None else self._team(row.team_id)
--        boy_id = data.boy_id if data.boy_id is not None else row.boy_id
-+        boy_id = data.boy_id
-+        if boy_id is None:
-+            boy_id = self._serialize([row])[0]["boy_id"]
-         boy = self._boy(boy_id, team)
--        apply_update(row, data)
-         row.team_id = team.id
--        row.boy_id = boy.id
-+        row.assignment_id = self._assignment_id(boy, team)
-         row.church_id = team.church_id
-         commit(self.db, f"Team member update id={row_id}")
--        return row
-+        return self._serialize([row])[0]
- 
-     def unassign(self, data: TeamMemberUnassign) -> dict:
--        """Remove boys from one team, or from every team in this scope."""
-         ensure_manager(self.user)
-         team = self._team(data.team_id) if data.team_id is not None else None
-         removed = 0
-         for boy_id in dict.fromkeys(data.boy_ids):
-             boy = get_or_404(self.db, Boy, boy_id, "Boy")
-             ensure_boy_access(self.db, self.user, boy)
--            query = self.query().filter(TeamMember.boy_id == boy.id)
-+            assignment_ids = assignment_ids_for_boys(
-+                self.db,
-+                [boy.id],
-+                team.class_id if team is not None else boy.class_id,
 +            )
-+            query = self.query().filter(
-+                TeamAssignment.assignment_id.in_(assignment_ids)
-+            )
-             if team is not None:
--                query = query.filter(TeamMember.team_id == team.id)
-+                query = query.filter(TeamAssignment.team_id == team.id)
-             for row in query.all():
-                 self.db.delete(row)
-                 removed += 1
-@@ -134,15 +148,23 @@ class TeamMemberService(BaseService):
-         return {"removed": removed}
- 
-     def delete(self, row_id: int) -> None:
--        row = self.get(row_id)
-+        row = self._row(row_id)
-         ensure_manager(self.user)
-         self.db.delete(row)
-         commit(self.db, f"Team member delete id={row_id}")
- 
--    # -------------------------------------------------------------- internals
-+    def _row(self, row_id: int) -> TeamAssignment:
-+        row = self.query().filter(TeamAssignment.id == row_id).first()
-+        if row is None:
-+            raise HTTPException(
-+                status_code=status.HTTP_404_NOT_FOUND,
-+                detail=f"Team member {row_id} not found.",
-+            )
-+        return row
-+
-     def _team(self, team_id: int) -> Team:
-         scope = scoped_team(self.db, self.user, team_id)
--        if scope is None:  # pragma: no cover - called only with a real id
-+        if scope is None:
-             raise HTTPException(
-                 status_code=status.HTTP_404_NOT_FOUND,
-                 detail=f"Team {team_id} not found.",
-@@ -158,3 +180,55 @@ class TeamMemberService(BaseService):
-                 detail=f"Boy '{boy.boy_name}' is not in that team's church/class.",
-             )
-         return boy
-+
-+    def _assignment_id(self, boy: Boy, team: Team) -> int:
-+        ids = assignment_ids_for_boys(self.db, [boy.id], team.class_id)
-+        if not ids:
-+            raise HTTPException(
-+                status_code=status.HTTP_400_BAD_REQUEST,
-+                detail=f"Boy '{boy.boy_name}' has no assignment in that class.",
-+            )
-+        assignment = get_or_404(
-+            self.db, UserAssignment, ids[0], "Boy assignment"
-+        )
-+        if (
-+            assignment.church_id != team.church_id
-+            or assignment.class_id != team.class_id
-+            or assignment.is_active is False
-+        ):
-+            raise HTTPException(
-+                status_code=status.HTTP_400_BAD_REQUEST,
-+                detail=f"Boy '{boy.boy_name}' has no active assignment in that team.",
-+            )
-+        return assignment.id
-+
-+    def _serialize(self, rows: list[TeamAssignment]) -> list[dict]:
-+        if not rows:
-+            return []
-+        person_ids = [row.assignment.person_id for row in rows]
-+        boy_ids = boy_ids_for_persons(self.db, person_ids)
-+        missing = [person_id for person_id in person_ids if person_id not in boy_ids]
-+        if missing:
-+            raise HTTPException(
-+                status_code=status.HTTP_409_CONFLICT,
-+                detail="A team assignment has no matching boy record.",
-+            )
-+        boys = {
-+            boy.id: boy
-+            for boy in self.db.query(Boy).filter(
-+                Boy.id.in_([boy_ids[person_id] for person_id in person_ids])
-+            )
-+        }
-+        return [
-+            {
-+                "id": row.id,
-+                "church_id": row.church_id,
-+                "team_id": row.team_id,
-+                "assignment_id": row.assignment_id,
-+                "boy_id": boy_ids[row.assignment.person_id],
-+                "boy_name": boys[boy_ids[row.assignment.person_id]].boy_name,
-+                "team_name": row.team.team_name,
-+                "created_at": row.created_at,
-+            }
-+            for row in rows
-+        ]
-diff --git a/app/features/team/services/team_teacher.py b/app/features/team/services/team_teacher.py
-index 442184a..65ffb79 100644
---- a/app/features/team/services/team_teacher.py
-+++ b/app/features/team/services/team_teacher.py
-@@ -1,4 +1,4 @@
--"""Servants assigned to a team (خدم الفريق)."""
-+"""Servants assigned to a team through their TEACHER user assignment."""
- 
- from __future__ import annotations
- 
-@@ -7,18 +7,19 @@ from sqlalchemy.orm import Query
- 
- from app.core.data.base import BaseService
- from app.core.data.common import (
--    apply_update,
-+    assignment_ids_for_teachers,
-     commit,
-     ensure_manager,
-     ensure_staff,
--    ensure_teacher_access,
-     get_or_404,
-     my_class_ids,
-     scope_church,
-     scoped_team,
-+    teacher_ids_for_persons,
- )
-+from app.features.role.models.role import Role
- from app.features.team.models.team import Team
--from app.features.team.models.team_teacher import TeamTeacher
-+from app.features.team.models.team_assignment import TeamAssignment
- from app.features.team.schemas.team_teacher import (
-     TeamTeacherBulkCreate,
-     TeamTeacherCreate,
-@@ -26,53 +27,53 @@ from app.features.team.schemas.team_teacher import (
-     TeamTeacherUpdate,
- )
- from app.features.teacher.models.teacher import Teacher
-+from app.features.user_assignment.models.user_assignment import UserAssignment
- 
- 
- class TeamTeacherService(BaseService):
--    """read : staff inside the team's church/class scope
--    write: any amin inside the same scope
--    """
-+    """Compatibility API for servant memberships backed by team_assignments."""
- 
-     def query(self) -> Query:
-         ensure_staff(self.user)
--        query = scope_church(
--            self.db.query(TeamTeacher), TeamTeacher, self.user
--        ).join(Team, TeamTeacher.team_id == Team.id)
-+        query = (
-+            scope_church(self.db.query(TeamAssignment), TeamAssignment, self.user)
-+            .join(Team, TeamAssignment.team_id == Team.id)
-+            .join(UserAssignment, TeamAssignment.assignment_id == UserAssignment.id)
-+            .join(Role, UserAssignment.role_id == Role.id)
-+            .filter(Role.name == "TEACHER")
-+        )
-         mine = my_class_ids(self.db, self.user)
-         return query if mine is None else query.filter(Team.class_id.in_(mine))
++        return query.distinct()
  
      def list(
-         self, team_id: int | None = None, teacher_id: int | None = None
--    ) -> list[TeamTeacher]:
-+    ) -> list[dict]:
+         self,
+@@ -46,7 +65,9 @@ class TripService(BaseService):
          query = self.query()
-         if team_id is not None:
-             self._team(team_id)
--            query = query.filter(TeamTeacher.team_id == team_id)
-+            query = query.filter(TeamAssignment.team_id == team_id)
-         if teacher_id is not None:
--            query = query.filter(TeamTeacher.teacher_id == teacher_id)
--        return query.order_by(TeamTeacher.id).all()
-+            ids = assignment_ids_for_teachers(self.db, [teacher_id])
-+            query = query.filter(TeamAssignment.assignment_id.in_(ids))
-+        return self._serialize(query.order_by(TeamAssignment.id).all())
- 
--    def get(self, row_id: int) -> TeamTeacher:
--        row = self.query().filter(TeamTeacher.id == row_id).first()
--        if row is None:
--            raise HTTPException(
--                status_code=status.HTTP_404_NOT_FOUND,
--                detail=f"Team teacher {row_id} not found.",
--            )
--        return row
-+    def get(self, row_id: int) -> dict:
-+        row = self._row(row_id)
-+        return self._serialize([row])[0]
- 
--    def create(self, data: TeamTeacherCreate) -> TeamTeacher:
-+    def create(self, data: TeamTeacherCreate) -> dict:
-         ensure_manager(self.user)
-         team = self._team(data.team_id)
-         servant = self._teacher(data.teacher_id, team)
--        row = TeamTeacher(
-+        assignment_id = self._assignment_id(servant, team)
-+        row = TeamAssignment(
-             team_id=team.id,
--            teacher_id=servant.id,
--            church_id=self.church_for(class_id=team.class_id, person=servant),
-+            assignment_id=assignment_id,
-+            church_id=team.church_id,
-         )
-         self.db.add(row)
-         commit(self.db, f"Team teacher add team={team.id} teacher={servant.id}")
--        return row
-+        return self._serialize([row])[0]
- 
-     def bulk(self, data: TeamTeacherBulkCreate) -> dict:
-         ensure_manager(self.user)
-@@ -81,21 +82,22 @@ class TeamTeacherService(BaseService):
-         added = 0
-         for teacher_id in wanted:
-             servant = self._teacher(teacher_id, team)
-+            assignment_id = self._assignment_id(servant, team)
-             exists = (
--                self.db.query(TeamTeacher.id)
-+                self.db.query(TeamAssignment.id)
-                 .filter(
--                    TeamTeacher.team_id == team.id,
--                    TeamTeacher.teacher_id == servant.id,
-+                    TeamAssignment.team_id == team.id,
-+                    TeamAssignment.assignment_id == assignment_id,
-                 )
-                 .first()
-             )
-             if exists is not None:
-                 continue
-             self.db.add(
--                TeamTeacher(
-+                TeamAssignment(
-                     team_id=team.id,
--                    teacher_id=servant.id,
--                    church_id=self.church_for(class_id=team.class_id, person=servant),
-+                    assignment_id=assignment_id,
-+                    church_id=team.church_id,
-                 )
-             )
-             added += 1
-@@ -107,22 +109,23 @@ class TeamTeacherService(BaseService):
-             "skipped": len(data.teacher_ids) - added,
-         }
- 
--    def update(self, row_id: int, data: TeamTeacherUpdate) -> TeamTeacher:
--        row = self.get(row_id)
-+    def update(self, row_id: int, data: TeamTeacherUpdate) -> dict:
-+        row = self._row(row_id)
-         ensure_manager(self.user)
-         team = (
-             self._team(data.team_id)
-             if data.team_id is not None
-             else self._team(row.team_id)
-         )
--        teacher_id = data.teacher_id if data.teacher_id is not None else row.teacher_id
-+        teacher_id = data.teacher_id
-+        if teacher_id is None:
-+            teacher_id = self._serialize([row])[0]["teacher_id"]
-         servant = self._teacher(teacher_id, team)
--        apply_update(row, data)
-         row.team_id = team.id
--        row.teacher_id = servant.id
-+        row.assignment_id = self._assignment_id(servant, team)
-         row.church_id = team.church_id
-         commit(self.db, f"Team teacher update id={row_id}")
--        return row
-+        return self._serialize([row])[0]
- 
-     def unassign(self, data: TeamTeacherUnassign) -> dict:
-         ensure_manager(self.user)
-@@ -130,10 +133,14 @@ class TeamTeacherService(BaseService):
-         removed = 0
-         for teacher_id in dict.fromkeys(data.teacher_ids):
-             servant = get_or_404(self.db, Teacher, teacher_id, "Servant")
--            ensure_teacher_access(self.db, self.user, servant)
--            query = self.query().filter(TeamTeacher.teacher_id == servant.id)
-+            ids = assignment_ids_for_teachers(
-+                self.db,
-+                [servant.id],
-+                team.class_id if team is not None else None,
+         if class_id is not None:
+             self.ensure_class(class_id)
+-            query = query.filter(Trip.class_id == class_id)
++            query = query.filter(
++                (Trip.class_id == class_id) | (TripAssignment.class_id == class_id)
 +            )
-+            query = self.query().filter(TeamAssignment.assignment_id.in_(ids))
-             if team is not None:
--                query = query.filter(TeamTeacher.team_id == team.id)
-+                query = query.filter(TeamAssignment.team_id == team.id)
-             for row in query.all():
-                 self.db.delete(row)
-                 removed += 1
-@@ -141,15 +148,23 @@ class TeamTeacherService(BaseService):
-         return {"removed": removed}
+         if status in ('active', 'inactive'):
+             query = query.filter(Trip.status == status)
+         return query.order_by(Trip.created_at.desc(), Trip.id.desc()).all()
+@@ -67,6 +88,10 @@ class TripService(BaseService):
+                 detail="غير مسموح لك بإضافة رحلة.",
+             )
  
-     def delete(self, row_id: int) -> None:
--        row = self.get(row_id)
-+        row = self._row(row_id)
-         ensure_manager(self.user)
-         self.db.delete(row)
-         commit(self.db, f"Team teacher delete id={row_id}")
++        requested_classes = list(dict.fromkeys(data.class_ids or []))
++        if data.class_id is not None and data.class_id not in requested_classes:
++            requested_classes.insert(0, data.class_id)
++
+         # الخادم أو أمين الفصل: تُفرض الرحلة على فصله فقط
+         if self.user.role in (RoleEnum.TEACHER, RoleEnum.ADMIN):
+             my_class = owner_class_id(self.db, self.user)
+@@ -75,15 +100,30 @@ class TripService(BaseService):
+                     status_code=status.HTTP_403_FORBIDDEN,
+                     detail="لا يوجد فصل مرتبط بحسابك.",
+                 )
+-            effective_class_id = my_class
++            if requested_classes and requested_classes != [my_class]:
++                raise HTTPException(
++                    status_code=status.HTTP_403_FORBIDDEN,
++                    detail="لا يمكنك استهداف فصل غير فصلك.",
++                )
++            target_class_ids = [my_class]
+         else:
+-            # أمين الكنيسة: يحتفظ بالقيمة التي أرسلها (أي فصل)
+-            # أمين المرحلة: نفس القيمة، ما دامت جوه فصوله
+-            effective_class_id = data.class_id
++            target_class_ids = requested_classes
++            if not target_class_ids:
++                raise HTTPException(
++                    status_code=status.HTTP_400_BAD_REQUEST,
++                    detail="يجب تحديد فصل واحد على الأقل للرحلة.",
++                )
+             if not is_unrestricted(self.user):
+-                self.ensure_class(effective_class_id)
++                for target_class_id in target_class_ids:
++                    self.ensure_class(target_class_id)
  
--    # -------------------------------------------------------------- internals
-+    def _row(self, row_id: int) -> TeamAssignment:
-+        row = self.query().filter(TeamAssignment.id == row_id).first()
-+        if row is None:
-+            raise HTTPException(
-+                status_code=status.HTTP_404_NOT_FOUND,
-+                detail=f"Team teacher {row_id} not found.",
++        effective_class_id = data.class_id or target_class_ids[0]
+         self._ensure_class(effective_class_id)
++        for target_class_id in target_class_ids:
++            self._ensure_class(target_class_id)
++            ensure_my_church(
++                self.db, self.user, self.church_for(class_id=target_class_id)
 +            )
-+        return row
-+
-     def _team(self, team_id: int) -> Team:
-         scope = scoped_team(self.db, self.user, team_id)
--        if scope is None:  # pragma: no cover - called only with a real id
-+        if scope is None:
-             raise HTTPException(
-                 status_code=status.HTTP_404_NOT_FOUND,
-                 detail=f"Team {team_id} not found.",
-@@ -158,15 +173,68 @@ class TeamTeacherService(BaseService):
- 
-     def _teacher(self, teacher_id: int, team: Team) -> Teacher:
-         servant = get_or_404(self.db, Teacher, teacher_id, "Servant")
--        ensure_teacher_access(self.db, self.user, servant)
-         if servant.church_id != team.church_id:
-             raise HTTPException(
-                 status_code=status.HTTP_400_BAD_REQUEST,
-                 detail=f"Servant '{servant.teacher_name}' is not in that team's church.",
-             )
--        if servant.class_id is not None and servant.class_id != team.class_id:
-+        return servant
-+
-+    def _assignment_id(self, servant: Teacher, team: Team) -> int:
-+        ids = assignment_ids_for_teachers(self.db, [servant.id], team.class_id)
-+        if not ids:
-             raise HTTPException(
-                 status_code=status.HTTP_400_BAD_REQUEST,
--                detail=f"Servant '{servant.teacher_name}' is not in that team's class.",
-+                detail=f"Servant '{servant.teacher_name}' has no assignment in that class.",
-             )
--        return servant
-+        assignment = get_or_404(
-+            self.db, UserAssignment, ids[0], "Teacher assignment"
+         self._ensure_no_duplicate(
+             data.name.strip(),
+             data.created_at or date.today(),
+@@ -96,8 +136,13 @@ class TripService(BaseService):
+             class_id=effective_class_id,
+             created_at=data.created_at or date.today(),
+             status=data.status or 'active',
++            target_type=data.target_type,
+             recorded_by=self.user_id,
+         )
++        trip.assignments = [
++            TripAssignment(class_id=target_class_id, target_type=data.target_type)
++            for target_class_id in target_class_ids
++        ]
+         self.db.add(trip)
+         commit(self.db, f"Trip create name={data.name}")
+         return trip
+@@ -108,6 +153,21 @@ class TripService(BaseService):
+         new_name = (data.name or "").strip()
+         new_date = data.created_at if data.created_at is not None else trip.created_at
+         new_class_id = data.class_id if data.class_id is not None else trip.class_id
++        new_target_type = data.target_type or trip.target_type or "boy"
++        target_class_ids = (
++            list(dict.fromkeys(data.class_ids))
++            if data.class_ids is not None
++            else (
++                [new_class_id]
++                if data.class_id is not None
++                else (trip.class_ids or [trip.class_id])
++            )
 +        )
++        if not target_class_ids:
++            raise HTTPException(
++                status_code=status.HTTP_400_BAD_REQUEST,
++                detail="يجب تحديد فصل واحد على الأقل للرحلة.",
++            )
+ 
+         if self.user.role in (RoleEnum.TEACHER, RoleEnum.ADMIN):
+             # لا يسمح بنقل رحلة لفصل آخر
+@@ -121,6 +181,13 @@ class TripService(BaseService):
+             self._ensure_class(data.class_id)
+             if not is_unrestricted(self.user):
+                 self.ensure_class(data.class_id)
++        for target_class_id in target_class_ids:
++            self._ensure_class(target_class_id)
++            if not is_unrestricted(self.user):
++                self.ensure_class(target_class_id)
++            ensure_my_church(
++                self.db, self.user, self.church_for(class_id=target_class_id)
++            )
+ 
+         # إذا تغيّر الاسم أو تاريخ التسجيل أو الفصل، تأكد من عدم تكرار الرحلة
+         if (new_name, new_date, new_class_id) != (
+@@ -132,7 +199,12 @@ class TripService(BaseService):
+                 new_name, new_date, new_class_id, exclude_id=trip_id
+             )
+ 
+-        apply_update(trip, data, strip=("name",))
++        apply_update(trip, data, skip=("class_ids", "target_type"), strip=("name",))
++        trip.assignments = [
++            TripAssignment(class_id=target_class_id, target_type=new_target_type)
++            for target_class_id in target_class_ids
++        ]
++        trip.target_type = new_target_type
+         commit(self.db, f"Trip update id={trip_id}")
+         return trip
+ 
+diff --git a/app/features/trip_attendance/models/trip_attendance.py b/app/features/trip_attendance/models/trip_attendance.py
+index 3cb1085..aa0b0dc 100644
+--- a/app/features/trip_attendance/models/trip_attendance.py
++++ b/app/features/trip_attendance/models/trip_attendance.py
+@@ -42,6 +42,8 @@ class TripAttendance(Base):
+             "trip_id", "boy_id", name="uq_trip_attendances_trip_id_boy_id"
+         ),
+         Index("ix_trip_attendances_trip_id_teacher_id", "trip_id", "teacher_id"),
++        Index("ix_trip_attendances_boy_assignment", "boy_assignment_id"),
++        Index("ix_trip_attendances_teacher_assignment", "teacher_assignment_id"),
+     )
+ 
+     id = Column(Integer, primary_key=True, index=True)
+@@ -63,10 +65,28 @@ class TripAttendance(Base):
+         nullable=True,
+         index=True,
+     )
++    boy_assignment_id = Column(
++        Integer,
++        ForeignKey(
++            "user_assigns.id",
++            name="fk_trip_attendances_boy_assignment",
++            ondelete="RESTRICT",
++        ),
++        nullable=True,
++    )
++    teacher_assignment_id = Column(
++        Integer,
++        ForeignKey(
++            "user_assigns.id",
++            name="fk_trip_attendances_teacher_assignment",
++            ondelete="RESTRICT",
++        ),
++        nullable=True,
++    )
+     boy_id = Column(
+         Integer,
+         ForeignKey("boys.id", ondelete="CASCADE"),
+-        nullable=False,
++        nullable=True,
+         index=True,
+     )
+     attend_flag = Column(Boolean, nullable=False, default=False, index=True)
+@@ -77,15 +97,32 @@ class TripAttendance(Base):
+     trip = relationship("Trip", back_populates="trip_attendances")
+     teacher = relationship("Teacher", back_populates="trip_attendances")
+     boy = relationship("Boy", back_populates="trip_attendances")
++    boy_assignment = relationship(
++        "UserAssignment", foreign_keys=[boy_assignment_id]
++    )
++    teacher_assignment = relationship(
++        "UserAssignment", foreign_keys=[teacher_assignment_id]
++    )
+ 
+     # Display helpers - the response shapes read these without extra joins.
+     @property
+     def boy_name(self) -> str | None:
+-        return self.boy.boy_name if self.boy else None
++        if self.boy is not None:
++            return self.boy.boy_name
++        if self.boy_assignment is not None and self.boy_assignment.person is not None:
++            return self.boy_assignment.person.full_name
++        return None
+ 
+     @property
+     def teacher_name(self) -> str | None:
+-        return self.teacher.teacher_name if self.teacher else None
++        if self.teacher is not None:
++            return self.teacher.teacher_name
 +        if (
-+            assignment.church_id != team.church_id
-+            or assignment.class_id != team.class_id
++            self.teacher_assignment is not None
++            and self.teacher_assignment.person is not None
++        ):
++            return self.teacher_assignment.person.full_name
++        return None
+ 
+     @property
+     def trip_name(self) -> str | None:
+diff --git a/app/features/trip_attendance/schemas/trip_attendance.py b/app/features/trip_attendance/schemas/trip_attendance.py
+index aa9251a..c4ac011 100644
+--- a/app/features/trip_attendance/schemas/trip_attendance.py
++++ b/app/features/trip_attendance/schemas/trip_attendance.py
+@@ -10,7 +10,9 @@ from app.schemas.base import ORMResponse
+ class TripAttendanceItem(BaseModel):
+     """سطر واحد في كشف حضور الرحلة."""
+ 
+-    boy_id: int = Field(..., description="معرف الولد")
++    boy_id: int | None = Field(None, description="معرف الولد")
++    teacher_id: int | None = Field(None, description="معرف الخادم في رحلة الخدام")
++    boy_assignment_id: int | None = Field(None, description="assignment المستهدف")
+     attend_flag: bool = Field(False, description="حضر في يوم الرحلة؟")
+ 
+ 
+@@ -44,8 +46,10 @@ class TripAttendanceResponse(ORMResponse):
+     id: int
+     church_id: int
+     trip_id: int
+-    boy_id: int
++    boy_id: int | None = None
+     teacher_id: int | None = None
++    boy_assignment_id: int | None = None
++    teacher_assignment_id: int | None = None
+     attend_flag: bool = False
+     boy_name: str | None = None
+     teacher_name: str | None = None
+@@ -56,8 +60,11 @@ class TripAttendanceResponse(ORMResponse):
+ class TripSheetRow(BaseModel):
+     """ولد واحد في كشف الرحلة: حضوره والخادم المسئول عنه."""
+ 
+-    boy_id: int
+-    boy_name: str
++    boy_id: int | None = None
++    boy_name: str | None = None
++    person_id: int | None = None
++    person_name: str | None = None
++    assignment_id: int | None = None
+     teacher_id: int | None = None
+     teacher_name: str | None = None
+     attend_flag: bool = False
+@@ -70,6 +77,7 @@ class TripSheetResponse(BaseModel):
+     trip_id: int
+     trip_name: str
+     class_id: int
++    target_type: str = "boy"
+     total: int
+     attended: int
+     rows: list[TripSheetRow]
+diff --git a/app/features/trip_attendance/services.py b/app/features/trip_attendance/services.py
+index 2cc9260..20d10b0 100644
+--- a/app/features/trip_attendance/services.py
++++ b/app/features/trip_attendance/services.py
+@@ -7,23 +7,29 @@
+ from __future__ import annotations
+ 
+ from fastapi import HTTPException, status
++from sqlalchemy import or_
+ from sqlalchemy.orm import Query, joinedload
+ 
+ from app.core.data.base import BaseService
+ from app.core.data.common import (
+     apply_update,
++    assignment_ids_for_boys,
++    assignment_ids_for_teachers,
+     commit,
+     ensure_boy_access,
+     ensure_my_church,
+     ensure_roles,
+     get_or_404,
+     my_class_ids,
++    person_id_for_user,
+     scope_church,
++    teacher_ids_for_persons,
+ )
+ from app.features.boy.models.boy import Boy
+ from app.models.enums import RoleEnum
+ from app.features.teacher.models.teacher import Teacher
+ from app.features.trip.models.trip import Trip
++from app.features.trip.models.trip_assignment import TripAssignment
+ from app.features.trip_attendance.models.trip_attendance import TripAttendance
+ from app.features.trip_attendance.schemas.trip_attendance import (
+     TripAttendanceBulkCreate,
+@@ -31,6 +37,8 @@ from app.features.trip_attendance.schemas.trip_attendance import (
+     TripSheetResponse,
+     TripSheetRow,
+ )
++from app.features.user_assignment.models.user_assignment import UserAssignment
++from app.features.role.models.role import Role
+ 
+ #: الأمناء والخدام فقط اللي بيكتبوا في كشف الرحلة؛ الولد بيقرأ صفه فقط.
+ _WRITERS = (
+@@ -52,13 +60,25 @@ class TripAttendanceService(BaseService):
+         """كل الصفوف اللي الدخول ده يقدر يشوفها (كنيسة أولاً، ثم فصل الرحلة)."""
+         q = scope_church(
+             self.db.query(TripAttendance), TripAttendance, self.user
+-        ).join(Trip, TripAttendance.trip_id == Trip.id)
++        ).join(Trip, TripAttendance.trip_id == Trip.id).outerjoin(
++            TripAssignment, TripAssignment.trip_id == Trip.id
++        )
+         if self.user.role == RoleEnum.USER:
+-            return q.filter(TripAttendance.boy_id == self.user.boy_id)
++            person_id = person_id_for_user(self.db, self.user)
++            return q.filter(
++                (TripAttendance.boy_id == self.user.boy_id)
++                | (
++                    TripAttendance.boy_assignment.has(
++                        person_id=person_id
++                    )
++                )
++            )
+         mine = my_class_ids(self.db, self.user)
+         if mine is not None:
+-            q = q.filter(Trip.class_id.in_(mine))
+-        return q
++            q = q.filter(
++                (Trip.class_id.in_(mine)) | (TripAssignment.class_id.in_(mine))
++            )
++        return q.distinct()
+ 
+     @staticmethod
+     def _with_names(query: Query) -> Query:
+@@ -66,6 +86,12 @@ class TripAttendanceService(BaseService):
+         return query.options(
+             joinedload(TripAttendance.boy),
+             joinedload(TripAttendance.teacher),
++            joinedload(TripAttendance.boy_assignment).joinedload(
++                UserAssignment.person
++            ),
++            joinedload(TripAttendance.teacher_assignment).joinedload(
++                UserAssignment.person
++            ),
+             joinedload(TripAttendance.trip),
+         )
+ 
+@@ -92,45 +118,88 @@ class TripAttendanceService(BaseService):
+         عشان الخادم يشوف الكشف كامل ويقدر يوزّع ويعلّم من شاشة واحدة.
+         """
+         trip = self._trip(trip_id)
+-        boys_query = self.db.query(Boy).filter(
+-            Boy.church_id == trip.church_id,
+-            Boy.class_id == trip.class_id,
+-        )
+-        if self.user.role == RoleEnum.USER:
+-            boys_query = boys_query.filter(Boy.id == self.user.boy_id)
+-        boys = boys_query.order_by(Boy.boy_name).all()
+-
+-        rows = {
+-            row.boy_id: row
+-            for row in self.db.query(TripAttendance)
+-            .filter(TripAttendance.trip_id == trip_id)
+-            .all()
++        target_type = trip.target_type or "boy"
++        target_classes = self._target_class_ids(trip)
++        rows = self.db.query(TripAttendance).filter(
++            TripAttendance.trip_id == trip_id
++        ).all()
++        by_assignment = {
++            row.boy_assignment_id: row
++            for row in rows
++            if row.boy_assignment_id is not None
+         }
+-        teacher_names = {
+-            servant.id: servant.teacher_name
+-            for servant in self.db.query(Teacher)
+-            .filter(Teacher.church_id == trip.church_id)
+-            .all()
+-        }
+-
++        by_boy_id = {row.boy_id: row for row in rows if row.boy_id is not None}
+         sheet_rows: list[TripSheetRow] = []
+-        for boy in boys:
+-            row = rows.get(boy.id)
+-            teacher_id = row.teacher_id if row is not None else None
+-            sheet_rows.append(
+-                TripSheetRow(
+-                    boy_id=boy.id,
+-                    boy_name=boy.boy_name,
+-                    teacher_id=teacher_id,
+-                    teacher_name=teacher_names.get(teacher_id) if teacher_id else None,
+-                    attend_flag=row.attend_flag if row is not None else False,
+-                    phone=boy.phone,
++        if target_type == "teacher":
++            assignments = (
++                self.db.query(UserAssignment)
++                .filter(
++                    UserAssignment.church_id == trip.church_id,
++                    UserAssignment.class_id.in_(target_classes),
++                    UserAssignment.is_active.isnot(False),
++                    UserAssignment.role.has(name="TEACHER"),
++                )
++                .order_by(UserAssignment.class_id, UserAssignment.id)
++                .all()
++            )
++            teacher_ids = teacher_ids_for_persons(
++                self.db, [assignment.person_id for assignment in assignments]
++            )
++            for assignment in assignments:
++                teacher_id = teacher_ids.get(assignment.person_id)
++                teacher = self.db.get(Teacher, teacher_id) if teacher_id else None
++                if teacher is None:
++                    continue
++                if (
++                    self.user.role == RoleEnum.TEACHER
++                    and teacher.id != self.user.teacher_id
++                ):
++                    continue
++                row = by_assignment.get(assignment.id)
++                sheet_rows.append(
++                    TripSheetRow(
++                        teacher_id=teacher.id,
++                        person_id=teacher.id,
++                        person_name=teacher.teacher_name,
++                        assignment_id=assignment.id,
++                        attend_flag=row.attend_flag if row is not None else False,
++                        phone=teacher.phone,
++                    )
+                 )
++        else:
++            boys_query = self.db.query(Boy).filter(
++                Boy.church_id == trip.church_id,
++                Boy.class_id.in_(target_classes),
+             )
++            if self.user.role == RoleEnum.USER:
++                boys_query = boys_query.filter(Boy.id == self.user.boy_id)
++            boys = boys_query.order_by(Boy.boy_name).all()
++            for boy in boys:
++                assignment_ids = assignment_ids_for_boys(
++                    self.db, [boy.id], boy.class_id
++                )
++                assignment_id = assignment_ids[0] if assignment_ids else None
++                row = by_assignment.get(assignment_id) or by_boy_id.get(boy.id)
++                sheet_rows.append(
++                    TripSheetRow(
++                        boy_id=boy.id,
++                        boy_name=boy.boy_name,
++                        person_id=boy.id,
++                        person_name=boy.boy_name,
++                        assignment_id=assignment_id,
++                        teacher_id=row.teacher_id if row is not None else None,
++                        teacher_name=(
++                            row.teacher_name if row is not None else None
++                        ),
++                        attend_flag=row.attend_flag if row is not None else False,
++                        phone=boy.phone,
++                    )
++                )
+         return TripSheetResponse(
+             trip_id=trip.id,
+             trip_name=trip.name,
+             class_id=trip.class_id,
++            target_type=target_type,
+             total=len(sheet_rows),
+             attended=sum(1 for item in sheet_rows if item.attend_flag),
+             rows=sheet_rows,
+@@ -143,14 +212,19 @@ class TripAttendanceService(BaseService):
+         """حفظ علامات الحضور لكل الأولاد في عملية واحدة (upsert لكل ولد)."""
+         self._require_writer()
+         trip = self._trip(trip_id)
+-        result = [
+-            self._save(
++        result = []
++        for item in data.items:
++            assignment, boy_id = self._target_assignment(
+                 trip,
+-                self._boy_for_trip(trip, item.boy_id).id,
+-                attend_flag=item.attend_flag,
++                boy_id=item.boy_id,
++                teacher_id=item.teacher_id,
++                assignment_id=item.boy_assignment_id,
++            )
++            result.append(
++                self._save_assignment(
++                    trip, assignment, boy_id, attend_flag=item.attend_flag
++                )
+             )
+-            for item in data.items
+-        ]
+         commit(self.db, f"Trip attendance save trip={trip_id} rows={len(result)}")
+         return result
+ 
+@@ -158,14 +232,20 @@ class TripAttendanceService(BaseService):
+         """توزيع مجموعة أولاد على خادم واحد داخل الرحلة."""
+         self._require_writer()
+         trip = self._trip(trip_id)
++        if (trip.target_type or "boy") != "boy":
++            raise HTTPException(
++                status_code=status.HTTP_400_BAD_REQUEST,
++                detail="توزيع الأولاد على الخدام متاح لرحلات الأولاد فقط.",
++            )
+         servant = get_or_404(self.db, Teacher, teacher_id, "Servant")
+-        self._ensure_teacher(trip, servant)  # الكنيسة أولاً، ثم فصل الرحلة
++        teacher_assignment_id = self._ensure_teacher(trip, servant)
+ 
+         assigned = 0
+         for boy_id in dict.fromkeys(boy_ids):  # de-dupe, keep order
+             boy = self._boy_for_trip(trip, boy_id)
+             row = self._save(trip, boy.id)
+             row.teacher_id = servant.id
++            row.teacher_assignment_id = teacher_assignment_id
+             assigned += 1
+ 
+         commit(
+@@ -196,6 +276,7 @@ class TripAttendanceService(BaseService):
+             )
+             if row is not None:
+                 row.teacher_id = None
++                row.teacher_assignment_id = None
+                 removed += 1
+         commit(self.db, f"Trip attendance unassign trip={trip.id} rows={removed}")
+         return {"trip_id": trip.id, "removed": removed}
+@@ -205,7 +286,9 @@ class TripAttendanceService(BaseService):
+         row = self.get(row_id)
+         if data.teacher_id is not None:
+             trip = get_or_404(self.db, Trip, row.trip_id, "Trip")
+-            self._ensure_teacher(trip, get_or_404(self.db, Teacher, data.teacher_id, "Servant"))
++            row.teacher_assignment_id = self._ensure_teacher(
++                trip, get_or_404(self.db, Teacher, data.teacher_id, "Servant")
++            )
+         apply_update(row, data)
+         commit(self.db, f"Trip attendance update id={row_id}")
+         return row
+@@ -225,7 +308,8 @@ class TripAttendanceService(BaseService):
+         # الكنيسة أولاً: أي class_id من tenant تاني يُرفض هنا قبل أي حاجة.
+         ensure_my_church(self.db, self.user, trip.church_id)
+         mine = my_class_ids(self.db, self.user)
+-        if mine is not None and trip.class_id not in mine:
++        target_classes = self._target_class_ids(trip)
++        if mine is not None and not set(target_classes).intersection(mine):
+             raise HTTPException(
+                 status_code=status.HTTP_403_FORBIDDEN,
+                 detail="لديك صلاحية فقط على رحلات فصولك.",
+@@ -235,41 +319,190 @@ class TripAttendanceService(BaseService):
+     def _boy_for_trip(self, trip: Trip, boy_id: int) -> Boy:
+         boy = get_or_404(self.db, Boy, boy_id, "Boy")
+         ensure_boy_access(self.db, self.user, boy)
+-        if boy.church_id != trip.church_id or boy.class_id != trip.class_id:
++        if (
++            boy.church_id != trip.church_id
++            or boy.class_id not in self._target_class_ids(trip)
++        ):
+             raise HTTPException(
+                 status_code=status.HTTP_400_BAD_REQUEST,
+-                detail=f"الولد '{boy.boy_name}' ليس من فصل الرحلة.",
++                detail=f"الولد '{boy.boy_name}' ليس من الفصول المستهدفة للرحلة.",
+             )
+         return boy
+ 
+-    def _ensure_teacher(self, trip: Trip, servant: Teacher) -> None:
+-        if servant.church_id != trip.church_id or servant.class_id != trip.class_id:
++    def _ensure_teacher(self, trip: Trip, servant: Teacher) -> int:
++        assignment_ids = assignment_ids_for_teachers(
++            self.db, [servant.id], role_name="TEACHER"
++        )
++        assignments = [
++            self.db.get(UserAssignment, assignment_id)
++            for assignment_id in assignment_ids
++        ]
++        assignment = next(
++            (
++                row
++                for row in assignments
++                if row is not None
++                and row.church_id == trip.church_id
++                and row.class_id in self._target_class_ids(trip)
++                and row.is_active is not False
++            ),
++            None,
++        )
++        if assignment is None:
+             raise HTTPException(
+                 status_code=status.HTTP_400_BAD_REQUEST,
+-                detail=f"الخادم '{servant.teacher_name}' ليس من فصل الرحلة.",
++                detail=f"الخادم '{servant.teacher_name}' ليس لديه assignment في الرحلة.",
+             )
+-        self.ensure_class(servant.class_id)
++        self.ensure_class(assignment.class_id)
++        return assignment.id
++
++    def _target_class_ids(self, trip: Trip) -> list[int]:
++        assignments = (
++            self.db.query(TripAssignment.class_id)
++            .filter(
++                TripAssignment.trip_id == trip.id,
++                TripAssignment.target_type == (trip.target_type or "boy"),
++            )
++            .all()
++        )
++        return [row[0] for row in assignments] or [trip.class_id]
++
++    def _target_assignment(
++        self,
++        trip: Trip,
++        *,
++        boy_id: int | None,
++        teacher_id: int | None,
++        assignment_id: int | None,
++    ) -> tuple[UserAssignment, int | None]:
++        target_type = trip.target_type or "boy"
++        if assignment_id is not None:
++            assignment = get_or_404(
++                self.db, UserAssignment, assignment_id, "Person assignment"
++            )
++            legacy_boy_id = boy_id
++            if target_type == "teacher" and teacher_id is not None:
++                teacher_assignment_ids = assignment_ids_for_teachers(
++                    self.db, [teacher_id], role_name="TEACHER"
++                )
++                if assignment.id not in teacher_assignment_ids:
++                    raise HTTPException(
++                        status_code=status.HTTP_400_BAD_REQUEST,
++                        detail="الـ assignment لا يخص الخادم المحدد.",
++                    )
++            elif boy_id is not None:
++                boy_assignment_ids = assignment_ids_for_boys(
++                    self.db, [boy_id], role_name="BOY"
++                )
++                if assignment.id not in boy_assignment_ids:
++                    raise HTTPException(
++                        status_code=status.HTTP_400_BAD_REQUEST,
++                        detail="الـ assignment لا يخص الولد المحدد.",
++                    )
++        elif target_type == "teacher":
++            if teacher_id is None:
++                raise HTTPException(
++                    status_code=status.HTTP_400_BAD_REQUEST,
++                    detail="يجب تحديد الخادم المستهدف في رحلة الخدام.",
++                )
++            teacher = get_or_404(self.db, Teacher, teacher_id, "Servant")
++            if teacher.church_id != trip.church_id:
++                raise HTTPException(
++                    status_code=status.HTTP_400_BAD_REQUEST,
++                    detail="الخادم والرحلة يجب أن يكونا في نفس الكنيسة.",
++                )
++            ids = assignment_ids_for_teachers(
++                self.db, [teacher.id], role_name="TEACHER"
++            )
++            assignment = None
++            for value in ids:
++                candidate = self.db.get(UserAssignment, value)
++                if (
++                    candidate is not None
++                    and candidate.class_id in self._target_class_ids(trip)
++                ):
++                    assignment = candidate
++                    break
++            legacy_boy_id = None
++        else:
++            if boy_id is None:
++                raise HTTPException(
++                    status_code=status.HTTP_400_BAD_REQUEST,
++                    detail="يجب تحديد الولد المستهدف في رحلة الأولاد.",
++                )
++            boy = self._boy_for_trip(trip, boy_id)
++            ids = assignment_ids_for_boys(
++                self.db, [boy.id], boy.class_id, role_name="BOY"
++            )
++            assignment = self.db.get(UserAssignment, ids[0]) if ids else None
++            legacy_boy_id = boy.id
++
++        if (
++            assignment is None
++            or assignment.church_id != trip.church_id
++            or assignment.class_id not in self._target_class_ids(trip)
 +            or assignment.is_active is False
 +        ):
 +            raise HTTPException(
 +                status_code=status.HTTP_400_BAD_REQUEST,
-+                detail=(
-+                    f"Servant '{servant.teacher_name}' has no active assignment "
-+                    "in that team."
-+                ),
++                detail="الـ assignment غير نشط أو غير مخصص للرحلة.",
 +            )
-+        return assignment.id
-+
-+    def _serialize(self, rows: list[TeamAssignment]) -> list[dict]:
-+        if not rows:
-+            return []
-+        person_ids = [row.assignment.person_id for row in rows]
-+        teacher_ids = teacher_ids_for_persons(self.db, person_ids)
-+        missing = [
-+            person_id for person_id in person_ids if person_id not in teacher_ids
-+        ]
-+        if missing:
++        role = self.db.get(Role, assignment.role_id) if assignment.role_id else None
++        if role is None or role.name != ("TEACHER" if target_type == "teacher" else "BOY"):
 +            raise HTTPException(
-+                status_code=status.HTTP_409_CONFLICT,
-+                detail="A team assignment has no matching servant record.",
++                status_code=status.HTTP_400_BAD_REQUEST,
++                detail="دور الـ assignment لا يطابق نوع الرحلة.",
 +            )
-+        teachers = {
-+            teacher.id: teacher
-+            for teacher in self.db.query(Teacher).filter(
-+                Teacher.id.in_([teacher_ids[person_id] for person_id in person_ids])
++        self.ensure_class(assignment.class_id)
++        return assignment, legacy_boy_id
+ 
+     def _save(
+         self, trip: Trip, boy_id: int, *, attend_flag: bool | None = None
+     ) -> TripAttendance:
+-        """إيجاد صف (الرحلة، الولد) أو إنشاؤه، وتحديث العلامة لو اتبعتت."""
+-        row = (
+-            self.db.query(TripAttendance)
+-            .filter(
+-                TripAttendance.trip_id == trip.id,
+-                TripAttendance.boy_id == boy_id,
+-            )
+-            .first()
++        assignment, resolved_boy_id = self._target_assignment(
++            trip,
++            boy_id=boy_id,
++            teacher_id=None,
++            assignment_id=None,
++        )
++        return self._save_assignment(
++            trip, assignment, resolved_boy_id, attend_flag=attend_flag
+         )
++
++    def _save_assignment(
++        self,
++        trip: Trip,
++        assignment: UserAssignment,
++        boy_id: int | None,
++        *,
++        attend_flag: bool | None = None,
++    ) -> TripAttendance:
++        query = self.db.query(TripAttendance).filter(
++            TripAttendance.trip_id == trip.id
++        )
++        if boy_id is None:
++            query = query.filter(
++                TripAttendance.boy_assignment_id == assignment.id
 +            )
-+        }
-+        return [
-+            {
-+                "id": row.id,
-+                "church_id": row.church_id,
-+                "team_id": row.team_id,
-+                "assignment_id": row.assignment_id,
-+                "teacher_id": teacher_ids[row.assignment.person_id],
-+                "teacher_name": teachers[
-+                    teacher_ids[row.assignment.person_id]
-+                ].teacher_name,
-+                "team_name": row.team.team_name,
-+                "created_at": row.created_at,
-+            }
-+            for row in rows
-+        ]
++        else:
++            query = query.filter(
++                or_(
++                    TripAttendance.boy_assignment_id == assignment.id,
++                    TripAttendance.boy_id == boy_id,
++                )
++            )
++        row = query.first()
+         if row is None:
+             row = TripAttendance(
+-                church_id=self.church_for(class_id=trip.class_id),
++                church_id=assignment.church_id,
+                 trip_id=trip.id,
+                 boy_id=boy_id,
++                boy_assignment_id=assignment.id,
+                 attend_flag=bool(attend_flag),
+             )
+             self.db.add(row)
+-        elif attend_flag is not None:
++        else:
++            row.boy_id = boy_id
++        if attend_flag is not None:
+             row.attend_flag = bool(attend_flag)
+         return row
+diff --git a/app/features/user_assignment/models/user_assignment.py b/app/features/user_assignment/models/user_assignment.py
+index 42317e4..12e95d2 100644
+--- a/app/features/user_assignment/models/user_assignment.py
++++ b/app/features/user_assignment/models/user_assignment.py
+@@ -12,7 +12,7 @@ from sqlalchemy.orm import relationship
+ 
+ from app.db.database import Base
+ 
+-TABLE = "user_assignments"
++TABLE = "user_assigns"
+ 
+ 
+ class UserAssignment(Base):
+@@ -38,7 +38,7 @@ class UserAssignment(Base):
+     church_id = Column(
+         Integer,
+         ForeignKey("churches.id", ondelete="RESTRICT"),
+-        nullable=False,
++        nullable=True,
+     )
+     person_id = Column(
+         Integer,
+@@ -48,7 +48,7 @@ class UserAssignment(Base):
+     role_id = Column(
+         Integer,
+         ForeignKey("roles.id"),
+-        nullable=False,
++        nullable=True,
+     )
+     class_id = Column(
+         Integer,
 diff --git a/app/models/__init__.py b/app/models/__init__.py
-index 248bf00..1b67e54 100644
+index 1b67e54..16904e8 100644
 --- a/app/models/__init__.py
 +++ b/app/models/__init__.py
-@@ -17,8 +17,7 @@ _MODEL_MODULES = {
-     "SchoolClass": "app.features.school_class.models.school_class",
-     "Subscription": "app.features.subscription.models.subscription",
-     "Team": "app.features.team.models.team",
--    "TeamMember": "app.features.team.models.team_member",
--    "TeamTeacher": "app.features.team.models.team_teacher",
-+    "TeamAssignment": "app.features.team.models.team_assignment",
-     "Task": "app.features.task.models.task",
-     "TaskValue": "app.features.task_value.models.task_value",
+@@ -23,6 +23,7 @@ _MODEL_MODULES = {
      "Teacher": "app.features.teacher.models.teacher",
+     "TeacherCheck": "app.features.teacher_check.models.teacher_check",
+     "Trip": "app.features.trip.models.trip",
++    "TripAssignment": "app.features.trip.models.trip_assignment",
+     "TripAttendance": "app.features.trip_attendance.models.trip_attendance",
+     "User": "app.features.user.models.user",
+     "UserAssignment": "app.features.user_assignment.models.user_assignment",

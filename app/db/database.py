@@ -39,7 +39,7 @@ TENANT_TABLES = (
     "teachers",
     "boys",
     "persons",
-    "user_assignments",
+    "user_assigns",
     "classes",
     "groups",
     "general_admin_classes",
@@ -52,7 +52,6 @@ TENANT_TABLES = (
     "servant_trips",
     "trip_attendances",
     "teams",
-    "team_assignments",
     "subscriptions",
     "servant_trip_subscriptions",
     "notification_logs",
@@ -165,7 +164,7 @@ def _add_user_assignment_unique_index() -> None:
             text(
                 "CREATE UNIQUE INDEX IF NOT EXISTS "
                 "uq_user_assigns_person_role_class "
-                "ON user_assignments "
+                "ON user_assigns "
                 "(person_id, role_id, church_id, COALESCE(class_id, 0))"
             )
         )
@@ -406,6 +405,7 @@ def create_tables() -> None:
     from app.features.teacher.models.teacher import Teacher  # noqa: F401
     from app.features.teacher_check.models.teacher_check import TeacherCheck  # noqa: F401
     from app.features.trip.models.trip import Trip  # noqa: F401
+    from app.features.trip.models.trip_assignment import TripAssignment  # noqa: F401
     from app.features.trip_attendance.models.trip_attendance import (
         TripAttendance,  # noqa: F401
     )

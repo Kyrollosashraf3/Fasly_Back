@@ -17,12 +17,6 @@ class TeamAssignment(Base):
     )
 
     id = Column(Integer, primary_key=True, index=True)
-    church_id = Column(
-        Integer,
-        ForeignKey("churches.id", ondelete="RESTRICT"),
-        nullable=False,
-        index=True,
-    )
     team_id = Column(
         Integer,
         ForeignKey("teams.id", ondelete="CASCADE"),
@@ -30,12 +24,11 @@ class TeamAssignment(Base):
     )
     assignment_id = Column(
         Integer,
-        ForeignKey("user_assignments.id", ondelete="CASCADE"),
+        ForeignKey("user_assigns.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
-    church = relationship("Church")
     team = relationship("Team", back_populates="assignments")
     assignment = relationship("UserAssignment")

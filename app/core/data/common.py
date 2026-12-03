@@ -718,7 +718,6 @@ def scoped_team(db: Session, user: User, team_id: int | None) -> TeamScope | Non
         .join(Role, Role.id == UserAssignment.role_id)
         .filter(
             TeamAssignment.team_id == team.id,
-            TeamAssignment.church_id == team.church_id,
         )
         .all()
     )

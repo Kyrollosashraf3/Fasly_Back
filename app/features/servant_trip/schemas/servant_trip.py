@@ -8,6 +8,9 @@ from app.schemas.base import ORMResponse
 class ServantTripCreate(BaseModel):
     name: str = Field(..., max_length=200)
     cost: int = Field(..., ge=0, description="قيمة الاشتراك لكل خادم بالجنيه")
+    class_ids: list[int] | None = Field(
+        None, description="الفصول المستهدفة برحلة الخدام"
+    )
     created_at: date | None = None
     status: str | None = "active"
 
@@ -32,6 +35,7 @@ class ServantTripCreate(BaseModel):
 class ServantTripUpdate(BaseModel):
     name: str | None = Field(None, max_length=200)
     cost: int | None = Field(None, ge=0)
+    class_ids: list[int] | None = None
     created_at: date | None = None
     status: str | None = None
 
@@ -61,3 +65,5 @@ class ServantTripResponse(ORMResponse):
     created_at: date
     status: str
     recorded_by: int | None = None
+    target_type: str | None = None
+    class_ids: list[int] = Field(default_factory=list)

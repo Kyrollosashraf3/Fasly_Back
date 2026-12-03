@@ -23,6 +23,7 @@ _MODEL_MODULES = {
     "Teacher": "app.features.teacher.models.teacher",
     "TeacherCheck": "app.features.teacher_check.models.teacher_check",
     "Trip": "app.features.trip.models.trip",
+    "TripAssignment": "app.features.trip.models.trip_assignment",
     "TripAttendance": "app.features.trip_attendance.models.trip_attendance",
     "User": "app.features.user.models.user",
     "UserAssignment": "app.features.user_assignment.models.user_assignment",

@@ -12,7 +12,7 @@ from sqlalchemy.orm import relationship
 
 from app.db.database import Base
 
-TABLE = "user_assignments"
+TABLE = "user_assigns"
 
 
 class UserAssignment(Base):
@@ -38,7 +38,7 @@ class UserAssignment(Base):
     church_id = Column(
         Integer,
         ForeignKey("churches.id", ondelete="RESTRICT"),
-        nullable=False,
+        nullable=True,
     )
     person_id = Column(
         Integer,
@@ -48,7 +48,7 @@ class UserAssignment(Base):
     role_id = Column(
         Integer,
         ForeignKey("roles.id"),
-        nullable=False,
+        nullable=True,
     )
     class_id = Column(
         Integer,

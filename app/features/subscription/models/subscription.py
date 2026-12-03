@@ -30,6 +30,8 @@ class Subscription(Base):
     __table_args__ = (
         Index("ix_subscriptions_trip_id_boy_id", "trip_id", "boy_id"),
         Index("ix_subscriptions_boy_id_created_at", "boy_id", "created_at"),
+        Index("ix_subscriptions_boy_assignment", "boy_assignment_id"),
+        Index("ix_subscriptions_teacher_assignment", "teacher_assignment_id"),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -42,8 +44,26 @@ class Subscription(Base):
     boy_id = Column(
         Integer,
         ForeignKey("boys.id", ondelete="RESTRICT"),
-        nullable=False,
+        nullable=True,
         index=True,
+    )
+    boy_assignment_id = Column(
+        Integer,
+        ForeignKey(
+            "user_assigns.id",
+            name="fk_subscriptions_boy_assignment",
+            ondelete="RESTRICT",
+        ),
+        nullable=True,
+    )
+    teacher_assignment_id = Column(
+        Integer,
+        ForeignKey(
+            "user_assigns.id",
+            name="fk_subscriptions_teacher_assignment",
+            ondelete="RESTRICT",
+        ),
+        nullable=True,
     )
     trip_id = Column(
         Integer,
@@ -77,11 +97,27 @@ class Subscription(Base):
     boy = relationship("Boy", back_populates="subscriptions")
     trip = relationship("Trip", back_populates="subscriptions")
     creator = relationship("User", back_populates="subscriptions")
+    boy_assignment = relationship(
+        "UserAssignment", foreign_keys=[boy_assignment_id]
+    )
+    teacher_assignment = relationship(
+        "UserAssignment", foreign_keys=[teacher_assignment_id]
+    )
 
     # Display helpers - the response shapes read these without extra joins.
     @property
     def boy_name(self) -> str | None:
-        return self.boy.boy_name if self.boy else None
+        if self.boy is not None:
+            return self.boy.boy_name
+        if self.boy_assignment is not None and self.boy_assignment.person is not None:
+            return self.boy_assignment.person.full_name
+        return None
+
+    @property
+    def teacher_name(self) -> str | None:
+        if self.boy_assignment is not None and self.boy_assignment.person is not None:
+            return self.boy_assignment.person.full_name
+        return None
 
     @property
     def trip_name(self) -> str | None:

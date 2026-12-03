@@ -37,7 +37,6 @@ class TeamTeacherUnassign(BaseModel):
 
 class TeamTeacherResponse(ORMResponse):
     id: int
-    church_id: int
     team_id: int
     assignment_id: int
     teacher_id: int

@@ -1,6 +1,15 @@
 from datetime import date
 
-from sqlalchemy import Column, Date, DateTime, ForeignKey, Integer, String, func
+from sqlalchemy import (
+    CheckConstraint,
+    Column,
+    Date,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    func,
+)
 from sqlalchemy.orm import relationship
 
 from app.db.database import Base
@@ -17,6 +26,12 @@ class Trip(Base):
     """
 
     __tablename__ = TABLE
+    __table_args__ = (
+        CheckConstraint(
+            "target_type IN ('boy', 'teacher')",
+            name="ck_trips_target_type",
+        ),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     church_id = Column(
@@ -35,6 +50,7 @@ class Trip(Base):
     )
     created_at = Column(Date, nullable=False, default=date.today, index=True)
     status = Column(String(20), nullable=False, default='active', index=True)
+    target_type = Column(String(20), nullable=True)
     recorded_by = Column(
         Integer,
         ForeignKey("users.id", ondelete="SET NULL"),
@@ -48,9 +64,16 @@ class Trip(Base):
     recorder = relationship("User", back_populates="trips")
     subscriptions = relationship("Subscription", back_populates="trip")
     trip_attendances = relationship("TripAttendance", back_populates="trip")
+    assignments = relationship(
+        "TripAssignment", back_populates="trip", cascade="all, delete-orphan"
+    )
 
     def __repr__(self) -> str:
         return (
             f"<Trip id={self.id} name={self.name!r} "
             f"class_id={self.class_id} date={self.created_at} cost={self.cost}>"
         )
+
+    @property
+    def class_ids(self) -> list[int]:
+        return sorted({assignment.class_id for assignment in self.assignments})

@@ -52,7 +52,7 @@ class Attend(Base):
     user_assignment_id = Column(
         Integer,
         ForeignKey(
-            "user_assignments.id",
+            "user_assigns.id",
             name="fk_attends_user_assignment",
             ondelete="RESTRICT",
         ),

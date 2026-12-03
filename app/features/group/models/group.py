@@ -54,7 +54,7 @@ class Group(Base):
     teacher_assignment_id = Column(
         Integer,
         ForeignKey(
-            "user_assignments.id",
+            "user_assigns.id",
             name="fk_groups_teacher_assignment",
             ondelete="CASCADE",
         ),
@@ -63,7 +63,7 @@ class Group(Base):
     boy_assignment_id = Column(
         Integer,
         ForeignKey(
-            "user_assignments.id",
+            "user_assigns.id",
             name="fk_groups_boy_assignment",
             ondelete="CASCADE",
         ),

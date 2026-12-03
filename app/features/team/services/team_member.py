@@ -37,8 +37,13 @@ class TeamMemberService(BaseService):
     def query(self) -> Query:
         ensure_staff(self.user)
         query = (
-            scope_church(self.db.query(TeamAssignment), TeamAssignment, self.user)
-            .join(Team, TeamAssignment.team_id == Team.id)
+            scope_church(
+                self.db.query(TeamAssignment).join(
+                    Team, TeamAssignment.team_id == Team.id
+                ),
+                Team,
+                self.user,
+            )
             .join(UserAssignment, TeamAssignment.assignment_id == UserAssignment.id)
             .join(Role, UserAssignment.role_id == Role.id)
             .filter(Role.name == "BOY")
@@ -70,7 +75,6 @@ class TeamMemberService(BaseService):
         row = TeamAssignment(
             team_id=team.id,
             assignment_id=assignment_id,
-            church_id=team.church_id,
         )
         self.db.add(row)
         commit(self.db, f"Team member add team={team.id} boy={boy.id}")
@@ -98,7 +102,6 @@ class TeamMemberService(BaseService):
                 TeamAssignment(
                     team_id=team.id,
                     assignment_id=assignment_id,
-                    church_id=team.church_id,
                 )
             )
             added += 1
@@ -120,7 +123,6 @@ class TeamMemberService(BaseService):
         boy = self._boy(boy_id, team)
         row.team_id = team.id
         row.assignment_id = self._assignment_id(boy, team)
-        row.church_id = team.church_id
         commit(self.db, f"Team member update id={row_id}")
         return self._serialize([row])[0]
 
@@ -222,7 +224,6 @@ class TeamMemberService(BaseService):
         return [
             {
                 "id": row.id,
-                "church_id": row.church_id,
                 "team_id": row.team_id,
                 "assignment_id": row.assignment_id,
                 "boy_id": boy_ids[row.assignment.person_id],

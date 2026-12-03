@@ -4,18 +4,23 @@ from __future__ import annotations
 from datetime import date
 
 from fastapi import HTTPException, status
+from sqlalchemy import or_
 from sqlalchemy.orm import Query
 
 from app.core.data.base import BaseService
 from app.core.data.common import (
     apply_update,
     commit,
+    ensure_my_church,
     is_unrestricted,
+    my_class_ids,
     owner_class_id,
+    scope_church,
 )
 from app.models.enums import RoleEnum
 from app.features.school_class.models.school_class import SchoolClass
 from app.features.trip.models.trip import Trip
+from app.features.trip.models.trip_assignment import TripAssignment
 from app.features.trip.schemas.trip import TripCreate, TripUpdate
 
 
@@ -30,7 +35,21 @@ class TripService(BaseService):
     """
 
     def query(self) -> Query:
-        return self.classes_query(Trip)
+        query = scope_church(
+            self.db.query(Trip)
+            .outerjoin(TripAssignment, TripAssignment.trip_id == Trip.id),
+            Trip,
+            self.user,
+        )
+        class_ids = my_class_ids(self.db, self.user)
+        if class_ids is not None:
+            query = query.filter(
+                or_(
+                    Trip.class_id.in_(class_ids),
+                    TripAssignment.class_id.in_(class_ids),
+                )
+            )
+        return query.distinct()
 
     def list(
         self,
@@ -46,7 +65,9 @@ class TripService(BaseService):
         query = self.query()
         if class_id is not None:
             self.ensure_class(class_id)
-            query = query.filter(Trip.class_id == class_id)
+            query = query.filter(
+                (Trip.class_id == class_id) | (TripAssignment.class_id == class_id)
+            )
         if status in ('active', 'inactive'):
             query = query.filter(Trip.status == status)
         return query.order_by(Trip.created_at.desc(), Trip.id.desc()).all()
@@ -67,6 +88,10 @@ class TripService(BaseService):
                 detail="غير مسموح لك بإضافة رحلة.",
             )
 
+        requested_classes = list(dict.fromkeys(data.class_ids or []))
+        if data.class_id is not None and data.class_id not in requested_classes:
+            requested_classes.insert(0, data.class_id)
+
         # الخادم أو أمين الفصل: تُفرض الرحلة على فصله فقط
         if self.user.role in (RoleEnum.TEACHER, RoleEnum.ADMIN):
             my_class = owner_class_id(self.db, self.user)
@@ -75,15 +100,30 @@ class TripService(BaseService):
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="لا يوجد فصل مرتبط بحسابك.",
                 )
-            effective_class_id = my_class
+            if requested_classes and requested_classes != [my_class]:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="لا يمكنك استهداف فصل غير فصلك.",
+                )
+            target_class_ids = [my_class]
         else:
-            # أمين الكنيسة: يحتفظ بالقيمة التي أرسلها (أي فصل)
-            # أمين المرحلة: نفس القيمة، ما دامت جوه فصوله
-            effective_class_id = data.class_id
+            target_class_ids = requested_classes
+            if not target_class_ids:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="يجب تحديد فصل واحد على الأقل للرحلة.",
+                )
             if not is_unrestricted(self.user):
-                self.ensure_class(effective_class_id)
+                for target_class_id in target_class_ids:
+                    self.ensure_class(target_class_id)
 
+        effective_class_id = data.class_id or target_class_ids[0]
         self._ensure_class(effective_class_id)
+        for target_class_id in target_class_ids:
+            self._ensure_class(target_class_id)
+            ensure_my_church(
+                self.db, self.user, self.church_for(class_id=target_class_id)
+            )
         self._ensure_no_duplicate(
             data.name.strip(),
             data.created_at or date.today(),
@@ -96,8 +136,13 @@ class TripService(BaseService):
             class_id=effective_class_id,
             created_at=data.created_at or date.today(),
             status=data.status or 'active',
+            target_type=data.target_type,
             recorded_by=self.user_id,
         )
+        trip.assignments = [
+            TripAssignment(class_id=target_class_id, target_type=data.target_type)
+            for target_class_id in target_class_ids
+        ]
         self.db.add(trip)
         commit(self.db, f"Trip create name={data.name}")
         return trip
@@ -108,6 +153,21 @@ class TripService(BaseService):
         new_name = (data.name or "").strip()
         new_date = data.created_at if data.created_at is not None else trip.created_at
         new_class_id = data.class_id if data.class_id is not None else trip.class_id
+        new_target_type = data.target_type or trip.target_type or "boy"
+        target_class_ids = (
+            list(dict.fromkeys(data.class_ids))
+            if data.class_ids is not None
+            else (
+                [new_class_id]
+                if data.class_id is not None
+                else (trip.class_ids or [trip.class_id])
+            )
+        )
+        if not target_class_ids:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="يجب تحديد فصل واحد على الأقل للرحلة.",
+            )
 
         if self.user.role in (RoleEnum.TEACHER, RoleEnum.ADMIN):
             # لا يسمح بنقل رحلة لفصل آخر
@@ -121,6 +181,13 @@ class TripService(BaseService):
             self._ensure_class(data.class_id)
             if not is_unrestricted(self.user):
                 self.ensure_class(data.class_id)
+        for target_class_id in target_class_ids:
+            self._ensure_class(target_class_id)
+            if not is_unrestricted(self.user):
+                self.ensure_class(target_class_id)
+            ensure_my_church(
+                self.db, self.user, self.church_for(class_id=target_class_id)
+            )
 
         # إذا تغيّر الاسم أو تاريخ التسجيل أو الفصل، تأكد من عدم تكرار الرحلة
         if (new_name, new_date, new_class_id) != (
@@ -132,7 +199,12 @@ class TripService(BaseService):
                 new_name, new_date, new_class_id, exclude_id=trip_id
             )
 
-        apply_update(trip, data, strip=("name",))
+        apply_update(trip, data, skip=("class_ids", "target_type"), strip=("name",))
+        trip.assignments = [
+            TripAssignment(class_id=target_class_id, target_type=new_target_type)
+            for target_class_id in target_class_ids
+        ]
+        trip.target_type = new_target_type
         commit(self.db, f"Trip update id={trip_id}")
         return trip
 
