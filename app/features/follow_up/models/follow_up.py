@@ -20,15 +20,21 @@ TABLE = "follow_ups"
 
 
 class FollowUp(Base):
-    """Weekly follow-up contact logged by a servant for one boy.
+    """One follow-up contact, for a boy *or* for a servant.
 
-    Both people are referenced through their :class:`UserAssignment` row: the
-    boy's ``BOY`` assignment and the servant's ``TEACHER`` assignment. The
-    assignment carries the person, role and class, so the row no longer keeps
-    ``boy_id`` / ``teacher_id``.
+    Both people are referenced through their :class:`UserAssignment` row:
+
+    * ``teacher_assignment_id`` - the ``TEACHER`` assignment of the servant who
+      *made* the follow-up (the visitor).
+    * ``boy_assignment_id`` - the assignment of the person who *was* followed
+      up. For a boy's visit that is the boy's ``BOY`` assignment; when a
+      servant (or a class amin) is the one being followed up, it is that
+      servant's ``TEACHER`` assignment. This table absorbs the old
+      ``teacher_follow_ups`` feature, so the field name is kept for history.
 
     ``class_id`` is a *historical snapshot* taken on ``action_date`` - it is
-    never updated when boys are promoted.
+    never updated when boys are promoted. It is NULL when the person being
+    followed up belongs to no class (e.g. a church-wide servant).
 
     Every FK here is RESTRICT: history is never cascade-deleted, and an
     assignment, class or account that has recorded follow-ups cannot be
@@ -80,7 +86,7 @@ class FollowUp(Base):
     class_id = Column(
         Integer,
         ForeignKey("classes.id", ondelete="RESTRICT"),
-        nullable=False,
+        nullable=True,
         index=True,
     )
     action_date = Column(Date, nullable=False, default=date.today, index=True)

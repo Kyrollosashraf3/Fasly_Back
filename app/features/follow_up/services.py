@@ -1,4 +1,4 @@
-"""Follow-up: one row per contact a servant logs with one boy."""
+"""Follow-up: one row per contact, either with a boy or with a servant."""
 from __future__ import annotations
 
 from datetime import date
@@ -16,6 +16,7 @@ from app.core.data.common import (
     commit,
     ensure_my_church,
     ensure_my_class,
+    ensure_manager,
     ensure_roles,
     get_or_404,
     person_id_for_user,
@@ -30,11 +31,12 @@ from app.features.user_assignment.models.user_assignment import UserAssignment
 
 
 class FollowUpService(BaseService):
-    """``class_id`` is the boy's class on ``action_date`` - a snapshot, kept so
-    history survives a promotion.
+    """``class_id`` is the followed-up person's class on ``action_date`` - a
+    snapshot, kept so history survives a promotion.
 
-    Both people are named by their ``user_assignments`` row: the boy's ``BOY``
-    assignment and the servant's ``TEACHER`` assignment.
+    Both people are named by their ``user_assignments`` row: the visitor by a
+    ``TEACHER`` assignment and the followed-up person by either a ``BOY``
+    assignment (boy visit) or a ``TEACHER`` assignment (servant visit).
 
     read : super_admin all | admin his class | teacher his own rows | boy his own
     write: super_admin all | admin his class | teacher his own rows
@@ -104,24 +106,37 @@ class FollowUpService(BaseService):
     # ----------------------------------------------------------------- write
     def create(self, data: FollowUpCreate) -> FollowUp:
         ensure_roles(self.user, *STAFF)
-        teacher_assignment = self._resolve_teacher_assignment(
-            data.teacher_assignment_id
+        follower = self._resolve_assignment(
+            data.teacher_assignment_id,
+            allowed_roles=("TEACHER",),
+            label="Teacher assignment",
         )
-        boy_assignment = self._resolve_boy_assignment(data.boy_assignment_id)
-        if (
-            teacher_assignment.class_id != boy_assignment.class_id
-            or teacher_assignment.church_id != boy_assignment.church_id
-        ):
+        subject = self._resolve_assignment(
+            data.boy_assignment_id,
+            allowed_roles=("BOY", "TEACHER"),
+            label="Followed-up assignment",
+        )
+        if follower.church_id != subject.church_id:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="The boy and the servant must be in the same class.",
+                detail=(
+                    "The visitor and the followed-up person must be in the "
+                    "same church."
+                ),
             )
 
+        if self._role_name(subject) == "BOY":
+            self._authorize_boy_follow_up(follower, subject)
+        else:
+            self._authorize_servant_follow_up(follower, subject)
+
         record = FollowUp(
-            teacher_assignment_id=teacher_assignment.id,
-            boy_assignment_id=boy_assignment.id,
-            church_id=boy_assignment.church_id,
-            class_id=boy_assignment.class_id,  # snapshot taken now
+            teacher_assignment_id=follower.id,
+            boy_assignment_id=subject.id,
+            church_id=subject.church_id,
+            # Historical snapshot of the followed-up person's class; NULL for a
+            # servant who belongs to no class (e.g. a church-wide amin).
+            class_id=subject.class_id,
             action_date=data.action_date or date.today(),
             status=data.status,
             note=data.note,
@@ -131,8 +146,8 @@ class FollowUpService(BaseService):
         commit(
             self.db,
             "FollowUp create "
-            f"boy_assignment={boy_assignment.id} "
-            f"teacher_assignment={teacher_assignment.id}",
+            f"subject_assignment={subject.id} "
+            f"visitor_assignment={follower.id}",
         )
         return record
 
@@ -154,45 +169,76 @@ class FollowUpService(BaseService):
         commit(self.db, f"FollowUp delete id={record_id}")
 
     # -------------------------------------------------------------- internals
-    def _resolve_teacher_assignment(self, assignment_id: int) -> UserAssignment:
-        assignment = self._resolve_assignment(
-            assignment_id, "TEACHER", "Teacher assignment"
-        )
-        if self.user.role == RoleEnum.TEACHER:
-            person_id = person_id_for_user(self.db, self.user)
-            if person_id is None or assignment.person_id != person_id:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="You can only log follow-ups for yourself.",
-                )
-        return assignment
-
-    def _resolve_boy_assignment(self, assignment_id: int) -> UserAssignment:
-        return self._resolve_assignment(assignment_id, "BOY", "Boy assignment")
-
     def _resolve_assignment(
-        self, assignment_id: int, role_name: str, label: str
+        self,
+        assignment_id: int,
+        *,
+        allowed_roles: tuple[str, ...],
+        label: str,
     ) -> UserAssignment:
         assignment = get_or_404(self.db, UserAssignment, assignment_id, label)
-        role = self.db.get(Role, assignment.role_id)
-        if role is None or role.name != role_name:
+        role_name = self._role_name(assignment)
+        if role_name not in allowed_roles:
+            expected = " / ".join(allowed_roles)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"That assignment is not a {role_name.lower()} assignment.",
-            )
-        if assignment.class_id is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="A follow-up needs an assignment inside a class.",
+                detail=f"That assignment must be a {expected} assignment.",
             )
         if assignment.is_active is False:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Cannot record a follow-up for an inactive assignment.",
             )
-        ensure_my_church(self.db, self.user, assignment.church_id)
-        ensure_my_class(self.db, self.user, assignment.class_id)
         return assignment
+
+    def _role_name(self, assignment: UserAssignment) -> str | None:
+        role = self.db.get(Role, assignment.role_id)
+        return role.name if role is not None else None
+
+    def _authorize_boy_follow_up(
+        self, follower: UserAssignment, boy: UserAssignment
+    ) -> None:
+        """A boy's visit: his own class servant must be the one visiting."""
+        if (
+            follower.class_id is None
+            or boy.class_id is None
+            or follower.class_id != boy.class_id
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="The boy and the servant must be in the same class.",
+            )
+        ensure_my_church(self.db, self.user, follower.church_id)
+        ensure_my_class(self.db, self.user, follower.class_id)
+        ensure_my_class(self.db, self.user, boy.class_id)
+        if self.user.role == RoleEnum.TEACHER:
+            person_id = person_id_for_user(self.db, self.user)
+            if person_id is None or follower.person_id != person_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="You can only log follow-ups for yourself.",
+                )
+
+    def _authorize_servant_follow_up(
+        self, follower: UserAssignment, subject: UserAssignment
+    ) -> None:
+        """A servant's follow-up: an amin visits one of the servants."""
+        ensure_manager(self.user)
+        ensure_my_church(self.db, self.user, subject.church_id)
+        self._ensure_class_scope(subject.class_id, "followed-up servant")
+        ensure_my_church(self.db, self.user, follower.church_id)
+        self._ensure_class_scope(follower.class_id, "visitor")
+
+    def _ensure_class_scope(self, class_id: int | None, who: str) -> None:
+        if class_id is not None:
+            ensure_my_class(self.db, self.user, class_id)
+            return
+        # No class: only a church-wide amin may handle that person.
+        if self.user.role not in (RoleEnum.ABONA, RoleEnum.SUPER_ADMIN):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"The {who} is not attached to a class you can manage.",
+            )
 
     def _ensure_may_edit(self, record: FollowUp) -> None:
         ensure_roles(self.user, *STAFF)

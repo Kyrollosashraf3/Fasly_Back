@@ -7,23 +7,27 @@ from app.schemas.base import ORMResponse
 
 
 class FollowUpCreate(BaseModel):
-    """A servant logs one contact with one boy.
+    """One follow-up contact with a boy **or** a servant.
 
-    Both people are named by their assignment: the boy's ``BOY`` assignment
-    and the servant's ``TEACHER`` assignment. ``class_id`` (historical
-    snapshot) and ``recorded_by`` are stamped server-side, so they are absent
-    from the payload.
+    ``teacher_assignment_id`` is always the ``TEACHER`` assignment of the
+    servant who made the contact (the visitor). ``boy_assignment_id`` is the
+    assignment of the person being followed up: a ``BOY`` assignment for a
+    boy's visit, or a ``TEACHER`` assignment when a servant/class amin is the
+    one being followed up. ``class_id`` (historical snapshot) and
+    ``recorded_by`` are stamped server-side, so they are absent from the
+    payload.
     """
 
     teacher_assignment_id: int
     boy_assignment_id: int
-    status: FollowEnum = Field(..., description="How the boy was reached")
+    status: FollowEnum = Field(..., description="How the person was reached")
     action_date: date | None = Field(None, description="Defaults to today")
     note: str | None = None
 
 
 class FollowUpUpdate(BaseModel):
-    """Partial update - the (teacher, boy, class) identity never changes."""
+    """Partial update - the (visitor, followed-up person, class) identity never
+    changes."""
 
     status: FollowEnum | None = None
     action_date: date | None = None
@@ -34,7 +38,7 @@ class FollowUpResponse(ORMResponse):
     id: int
     teacher_assignment_id: int
     boy_assignment_id: int
-    class_id: int
+    class_id: int | None = None
     action_date: date
     status: FollowEnum
     note: str | None = None

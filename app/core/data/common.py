@@ -759,7 +759,14 @@ def scope_follow_ups(db: Session, query: Query, user: User) -> Query:
         if not assignment_ids:
             return query.filter(FollowUp.id < 0)
         return query.filter(FollowUp.boy_assignment_id.in_(assignment_ids))
-    return query.filter(FollowUp.class_id.in_(my_class_ids(db, user) or []))
+    class_ids = my_class_ids(db, user) or []
+    if user.role == RoleEnum.ABONA:
+        # The church-wide amin also sees servant follow-ups whose subject has no
+        # class (teacher_follow_ups used to allow that).
+        return query.filter(
+            or_(FollowUp.class_id.in_(class_ids), FollowUp.class_id.is_(None))
+        )
+    return query.filter(FollowUp.class_id.in_(class_ids))
 
 
 def scope_checks(db: Session, query: Query, user: User) -> Query:
