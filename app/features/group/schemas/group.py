@@ -22,4 +22,6 @@ class GroupResponse(ORMResponse):
     id: int
     teacher_id: int
     boy_id: int
+    teacher_assignment_id: int | None = None
+    boy_assignment_id: int | None = None
     created_at: datetime

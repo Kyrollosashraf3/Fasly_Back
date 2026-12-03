@@ -2,8 +2,8 @@
 
 A team belongs to exactly one church and one class. The name only has to be
 unique inside that pair: two classes (or two churches) may both have a team
-called "فريق النور". Membership lives in the two link tables, never on this
-row, so a boy/servant can be added or removed without rewriting the team.
+called "فريق النور". Membership lives in ``team_assignments``, never on this
+row, so any role assignment can be added or removed without rewriting the team.
 """
 
 from sqlalchemy import (
@@ -58,21 +58,26 @@ class Team(Base):
     # Relationships
     church = relationship("Church")
     class_ = relationship("SchoolClass", back_populates="teams")
-    members = relationship(
-        "TeamMember", back_populates="team", cascade="all, delete-orphan"
-    )
-    teachers = relationship(
-        "TeamTeacher", back_populates="team", cascade="all, delete-orphan"
+    assignments = relationship(
+        "TeamAssignment", back_populates="team", cascade="all, delete-orphan"
     )
 
     # Display helpers - response schemas read these without extra joins.
     @property
     def member_count(self) -> int:
-        return len(self.members)
+        return sum(
+            row.assignment.role.name == "BOY"
+            for row in self.assignments
+            if row.assignment is not None and row.assignment.role is not None
+        )
 
     @property
     def teacher_count(self) -> int:
-        return len(self.teachers)
+        return sum(
+            row.assignment.role.name == "TEACHER"
+            for row in self.assignments
+            if row.assignment is not None and row.assignment.role is not None
+        )
 
     @property
     def class_name(self) -> str | None:

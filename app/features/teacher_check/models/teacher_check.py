@@ -20,7 +20,7 @@ TABLE = "teacher_checks"
 
 
 class TeacherCheck(Base):
-    """Weekly check the amin runs over the servants of his class.
+    """Weekly check the amin runs over a servant assignment in his class.
 
     ``class_id`` is a *historical snapshot* of the servant's class on ``date``.
 
@@ -32,6 +32,7 @@ class TeacherCheck(Base):
     __table_args__ = (
         UniqueConstraint("teacher_id", "date", name="uq_teacher_checks_teacher_id_date"),
         Index("ix_teacher_checks_class_id_date", "class_id", "date"),
+        Index("ix_teacher_checks_assignment", "teacher_assignment_id"),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -46,6 +47,15 @@ class TeacherCheck(Base):
         ForeignKey("teachers.id", ondelete="RESTRICT"),
         nullable=False,
         index=True,
+    )
+    teacher_assignment_id = Column(
+        Integer,
+        ForeignKey(
+            "user_assignments.id",
+            name="fk_teacher_checks_assignment",
+            ondelete="RESTRICT",
+        ),
+        nullable=True,
     )
     class_id = Column(
         Integer,
@@ -77,6 +87,9 @@ class TeacherCheck(Base):
     # Relationships
     church = relationship("Church")
     teacher = relationship("Teacher", back_populates="teacher_checks")
+    teacher_assignment = relationship(
+        "UserAssignment", foreign_keys=[teacher_assignment_id]
+    )
     class_ = relationship("SchoolClass", back_populates="teacher_checks")
     recorder = relationship("User", back_populates="teacher_checks")
 

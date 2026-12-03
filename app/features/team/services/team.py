@@ -73,7 +73,7 @@ class TeamService(BaseService):
             else team.church_id
         )
         if new_class_id != team.class_id or new_church_id != team.church_id:
-            if team.members or team.teachers:
+            if team.assignments:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="Move the team's boys and servants out first.",

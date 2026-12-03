@@ -1,0 +1,1284 @@
+diff --git a/app/core/data/common.py b/app/core/data/common.py
+index a90ad0c..d2dbab7 100644
+--- a/app/core/data/common.py
++++ b/app/core/data/common.py
+@@ -57,8 +57,7 @@ from app.models.enums import RoleEnum
+ from app.features.follow_up.models.follow_up import FollowUp
+ from app.features.school_class.models.school_class import SchoolClass
+ from app.features.team.models.team import Team
+-from app.features.team.models.team_member import TeamMember
+-from app.features.team.models.team_teacher import TeamTeacher
++from app.features.team.models.team_assignment import TeamAssignment
+ from app.features.teacher.models.teacher import Teacher
+ from app.features.teacher_check.models.teacher_check import TeacherCheck
+ from app.features.user.models.user import User
+@@ -713,20 +712,22 @@ def scoped_team(db: Session, user: User, team_id: int | None) -> TeamScope | Non
+             status_code=status.HTTP_404_NOT_FOUND,
+             detail=f"Team {team_id} not found.",
+         )
+-    boy_ids = [
+-        row[0]
+-        for row in db.query(TeamMember.boy_id).filter(
+-            TeamMember.team_id == team.id,
+-            TeamMember.church_id == team.church_id,
+-        )
+-    ]
+-    teacher_ids = [
+-        row[0]
+-        for row in db.query(TeamTeacher.teacher_id).filter(
+-            TeamTeacher.team_id == team.id,
+-            TeamTeacher.church_id == team.church_id,
++    assignments = (
++        db.query(UserAssignment.person_id, Role.name)
++        .join(TeamAssignment, TeamAssignment.assignment_id == UserAssignment.id)
++        .join(Role, Role.id == UserAssignment.role_id)
++        .filter(
++            TeamAssignment.team_id == team.id,
++            TeamAssignment.church_id == team.church_id,
+         )
++        .all()
++    )
++    boy_person_ids = [person_id for person_id, role in assignments if role == "BOY"]
++    teacher_person_ids = [
++        person_id for person_id, role in assignments if role == "TEACHER"
+     ]
++    boy_ids = list(boy_ids_for_persons(db, boy_person_ids).values())
++    teacher_ids = list(teacher_ids_for_persons(db, teacher_person_ids).values())
+     return TeamScope(
+         team_id=team.id,
+         church_id=team.church_id,
+diff --git a/app/db/database.py b/app/db/database.py
+index 845edd1..543a56f 100644
+--- a/app/db/database.py
++++ b/app/db/database.py
+@@ -52,8 +52,7 @@ TENANT_TABLES = (
+     "servant_trips",
+     "trip_attendances",
+     "teams",
+-    "team_members",
+-    "team_teachers",
++    "team_assignments",
+     "subscriptions",
+     "servant_trip_subscriptions",
+     "notification_logs",
+@@ -401,8 +400,7 @@ def create_tables() -> None:
+         ServantTripSubscription,  # noqa: F401
+     )
+     from app.features.team.models.team import Team  # noqa: F401
+-    from app.features.team.models.team_member import TeamMember  # noqa: F401
+-    from app.features.team.models.team_teacher import TeamTeacher  # noqa: F401
++    from app.features.team.models.team_assignment import TeamAssignment  # noqa: F401
+     from app.features.task.models.task import Task  # noqa: F401
+     from app.features.task_value.models.task_value import TaskValue  # noqa: F401
+     from app.features.teacher.models.teacher import Teacher  # noqa: F401
+diff --git a/app/features/boy/models/boy.py b/app/features/boy/models/boy.py
+index e797c7d..298dee5 100644
+--- a/app/features/boy/models/boy.py
++++ b/app/features/boy/models/boy.py
+@@ -107,10 +107,6 @@ class Boy(Base):
+     subscriptions = relationship("Subscription", back_populates="boy")
+     trip_attendances = relationship("TripAttendance", back_populates="boy")
+     task_values = relationship("TaskValue", back_populates="boy")
+-    team_memberships = relationship(
+-        "TeamMember", back_populates="boy", cascade="all, delete-orphan"
+-    )
+-
+     @property
+     def teacher_id(self) -> int | None:
+         """Servant who owns this boy's follow-up group.
+diff --git a/app/features/group/models/group.py b/app/features/group/models/group.py
+index a516878..d1e2d7e 100644
+--- a/app/features/group/models/group.py
++++ b/app/features/group/models/group.py
+@@ -1,4 +1,12 @@
+-from sqlalchemy import Column, DateTime, ForeignKey, Integer, UniqueConstraint, func
++from sqlalchemy import (
++    Column,
++    DateTime,
++    ForeignKey,
++    Index,
++    Integer,
++    UniqueConstraint,
++    func,
++)
+ from sqlalchemy.orm import relationship
+ 
+ from app.db.database import Base
+@@ -7,7 +15,7 @@ TABLE = "groups"
+ 
+ 
+ class Group(Base):
+-    """Servant follow-up group membership: one row per (teacher, boy).
++    """Servant follow-up group membership: one row per assignment pair.
+ 
+     No ``class_id`` here - the class is reachable through both sides
+     (teacher -> class, boy -> class).
+@@ -15,7 +23,13 @@ class Group(Base):
+ 
+     __tablename__ = TABLE
+     __table_args__ = (
+-        UniqueConstraint("teacher_id", "boy_id", name="uq_groups_teacher_id_boy_id"),
++        UniqueConstraint(
++            "teacher_assignment_id",
++            "boy_assignment_id",
++            name="uq_groups_teacher_assignment_boy_assignment",
++        ),
++        Index("ix_groups_boy_assignment", "boy_assignment_id"),
++        Index("ix_groups_teacher_assignment", "teacher_assignment_id"),
+     )
+ 
+     id = Column(Integer, primary_key=True, index=True)
+@@ -37,6 +51,24 @@ class Group(Base):
+         nullable=False,
+         index=True,
+     )
++    teacher_assignment_id = Column(
++        Integer,
++        ForeignKey(
++            "user_assignments.id",
++            name="fk_groups_teacher_assignment",
++            ondelete="CASCADE",
++        ),
++        nullable=True,
++    )
++    boy_assignment_id = Column(
++        Integer,
++        ForeignKey(
++            "user_assignments.id",
++            name="fk_groups_boy_assignment",
++            ondelete="CASCADE",
++        ),
++        nullable=True,
++    )
+     created_at = Column(
+         DateTime(timezone=True),
+         nullable=False,
+@@ -47,6 +79,10 @@ class Group(Base):
+     church = relationship("Church")
+     teacher = relationship("Teacher", back_populates="groups")
+     boy = relationship("Boy", back_populates="groups")
++    teacher_assignment = relationship(
++        "UserAssignment", foreign_keys=[teacher_assignment_id]
++    )
++    boy_assignment = relationship("UserAssignment", foreign_keys=[boy_assignment_id])
+ 
+     def __repr__(self) -> str:
+         return f"<Group id={self.id} teacher_id={self.teacher_id} boy_id={self.boy_id}>"
+diff --git a/app/features/group/schemas/group.py b/app/features/group/schemas/group.py
+index 68e6ebf..d5ad0e4 100644
+--- a/app/features/group/schemas/group.py
++++ b/app/features/group/schemas/group.py
+@@ -22,4 +22,6 @@ class GroupResponse(ORMResponse):
+     id: int
+     teacher_id: int
+     boy_id: int
++    teacher_assignment_id: int | None = None
++    boy_assignment_id: int | None = None
+     created_at: datetime
+diff --git a/app/features/group/services.py b/app/features/group/services.py
+index 758357a..baa72c2 100644
+--- a/app/features/group/services.py
++++ b/app/features/group/services.py
+@@ -13,6 +13,7 @@ from app.core.data.base import BaseService
+ from app.core.data.common import (
+     annotate_follow_ups,
+     assignment_ids_for_boys,
++    assignment_ids_for_teachers,
+     commit,
+     ensure_boy_access,
+     ensure_manager,
+@@ -170,22 +171,56 @@ class GroupsService(BaseService):
+         the previous row is dropped before the new one is added."""
+         ensure_manager(self.user)
+         servant = get_or_404(self.db, Teacher, teacher_id, "Servant")
+-        self.ensure_class(servant.class_id)
+ 
+         assigned = 0
+         for boy_id in dict.fromkeys(boy_ids):  # de-dupe, keep order
+             boy = get_or_404(self.db, Boy, boy_id, "Boy")
+             ensure_boy_access(self.db, self.user, boy)
+-            if boy.class_id != servant.class_id:
++            self.ensure_class(boy.class_id)
++            boy_assignment_ids = assignment_ids_for_boys(
++                self.db, [boy.id], boy.class_id
++            )
++            teacher_assignment_ids = assignment_ids_for_teachers(
++                self.db, [servant.id], boy.class_id
++            )
++            if not boy_assignment_ids or not teacher_assignment_ids:
+                 raise HTTPException(
+                     status_code=status.HTTP_400_BAD_REQUEST,
+-                    detail=f"Boy '{boy.boy_name}' is not in the servant's class.",
++                    detail=(
++                        f"Boy '{boy.boy_name}' or servant "
++                        f"'{servant.teacher_name}' has no assignment in that class."
++                    ),
+                 )
+-            self._unfile(boy.id)
++            boy_assignment_id = boy_assignment_ids[0]
++            teacher_assignment_id = teacher_assignment_ids[0]
++            boy_assignment = get_or_404(
++                self.db, UserAssignment, boy_assignment_id, "Boy assignment"
++            )
++            teacher_assignment = get_or_404(
++                self.db,
++                UserAssignment,
++                teacher_assignment_id,
++                "Teacher assignment",
++            )
++            if (
++                boy_assignment.church_id != boy.church_id
++                or teacher_assignment.church_id != boy.church_id
++                or boy_assignment.class_id != boy.class_id
++                or teacher_assignment.class_id != boy.class_id
++                or boy_assignment.is_active is False
++                or teacher_assignment.is_active is False
++            ):
++                raise HTTPException(
++                    status_code=status.HTTP_400_BAD_REQUEST,
++                    detail="Both assignments must be active in the boy's church and class.",
++                )
++            self._unfile(boy_assignment_id)
+             self.db.add(
+                 Group(
+                     teacher_id=servant.id,
+                     boy_id=boy.id,
++                    teacher_assignment_id=teacher_assignment_id,
++                    boy_assignment_id=boy_assignment_id,
+                     church_id=self.church_for(
+                         class_id=boy.class_id, person=boy
+                     ),
+@@ -206,7 +241,11 @@ class GroupsService(BaseService):
+         for boy_id in dict.fromkeys(boy_ids):
+             boy = get_or_404(self.db, Boy, boy_id, "Boy")
+             ensure_boy_access(self.db, self.user, boy)
+-            removed += self._unfile(boy.id)
++            assignment_ids = assignment_ids_for_boys(
++                self.db, [boy.id], boy.class_id
++            )
++            for assignment_id in assignment_ids:
++                removed += self._unfile(assignment_id)
+         commit(self.db, f"Group unassign boys={removed}")
+         return {"removed": removed}
+ 
+@@ -266,8 +305,10 @@ class GroupsService(BaseService):
+             )
+         ]
+ 
+-    def _unfile(self, boy_id: int) -> int:
+-        return self.db.query(Group).filter(Group.boy_id == boy_id).delete(
++    def _unfile(self, boy_assignment_id: int) -> int:
++        return self.db.query(Group).filter(
++            Group.boy_assignment_id == boy_assignment_id
++        ).delete(
+             synchronize_session=False
+         )
+ 
+diff --git a/app/features/teacher/models/teacher.py b/app/features/teacher/models/teacher.py
+index 62c910e..d9daaff 100644
+--- a/app/features/teacher/models/teacher.py
++++ b/app/features/teacher/models/teacher.py
+@@ -97,9 +97,6 @@ class Teacher(Base):
+     )
+     teacher_checks = relationship("TeacherCheck", back_populates="teacher")
+     task_values = relationship("TaskValue", back_populates="teacher")
+-    team_assignments = relationship(
+-        "TeamTeacher", back_populates="teacher", cascade="all, delete-orphan"
+-    )
+     managed_classes = relationship(
+         "GeneralAdminClass", back_populates="teacher", cascade="all, delete-orphan"
+     )
+diff --git a/app/features/teacher_check/models/teacher_check.py b/app/features/teacher_check/models/teacher_check.py
+index 4820887..be77088 100644
+--- a/app/features/teacher_check/models/teacher_check.py
++++ b/app/features/teacher_check/models/teacher_check.py
+@@ -20,7 +20,7 @@ TABLE = "teacher_checks"
+ 
+ 
+ class TeacherCheck(Base):
+-    """Weekly check the amin runs over the servants of his class.
++    """Weekly check the amin runs over a servant assignment in his class.
+ 
+     ``class_id`` is a *historical snapshot* of the servant's class on ``date``.
+ 
+@@ -32,6 +32,7 @@ class TeacherCheck(Base):
+     __table_args__ = (
+         UniqueConstraint("teacher_id", "date", name="uq_teacher_checks_teacher_id_date"),
+         Index("ix_teacher_checks_class_id_date", "class_id", "date"),
++        Index("ix_teacher_checks_assignment", "teacher_assignment_id"),
+     )
+ 
+     id = Column(Integer, primary_key=True, index=True)
+@@ -47,6 +48,15 @@ class TeacherCheck(Base):
+         nullable=False,
+         index=True,
+     )
++    teacher_assignment_id = Column(
++        Integer,
++        ForeignKey(
++            "user_assignments.id",
++            name="fk_teacher_checks_assignment",
++            ondelete="RESTRICT",
++        ),
++        nullable=True,
++    )
+     class_id = Column(
+         Integer,
+         ForeignKey("classes.id", ondelete="RESTRICT"),
+@@ -77,6 +87,9 @@ class TeacherCheck(Base):
+     # Relationships
+     church = relationship("Church")
+     teacher = relationship("Teacher", back_populates="teacher_checks")
++    teacher_assignment = relationship(
++        "UserAssignment", foreign_keys=[teacher_assignment_id]
++    )
+     class_ = relationship("SchoolClass", back_populates="teacher_checks")
+     recorder = relationship("User", back_populates="teacher_checks")
+ 
+diff --git a/app/features/teacher_check/schemas/teacher_check.py b/app/features/teacher_check/schemas/teacher_check.py
+index e831396..6777083 100644
+--- a/app/features/teacher_check/schemas/teacher_check.py
++++ b/app/features/teacher_check/schemas/teacher_check.py
+@@ -14,6 +14,7 @@ class TeacherCheckCreate(BaseModel):
+     """
+ 
+     teacher_id: int
++    teacher_assignment_id: int | None = None
+     attend: bool = Field(..., description="Did he take the attendance?")
+     prepare: bool = Field(..., description="Did he prepare the lesson?")
+     liturgy: bool = Field(..., description="Did he attend the liturgy?")
+@@ -43,6 +44,7 @@ class TeacherCheckUpdate(BaseModel):
+ class TeacherCheckResponse(ORMResponse):
+     id: int
+     teacher_id: int
++    teacher_assignment_id: int | None = None
+     class_id: int
+     date: DateType
+     attend: bool
+@@ -59,6 +61,7 @@ class TeacherCheckItem(BaseModel):
+     """One servant's answers inside a whole-class review."""
+ 
+     teacher_id: int
++    teacher_assignment_id: int | None = None
+     attend: bool
+     prepare: bool
+     liturgy: bool
+diff --git a/app/features/teacher_check/services.py b/app/features/teacher_check/services.py
+index 203a9cc..936447c 100644
+--- a/app/features/teacher_check/services.py
++++ b/app/features/teacher_check/services.py
+@@ -1,11 +1,20 @@
+ """Friday review the amin runs over the servants of his class."""
+ from __future__ import annotations
+ 
++from fastapi import HTTPException, status
++
+ from app.core.data.base import WeeklySheetService
+-from app.core.data.common import deny, ensure_teacher_access, scope_checks
++from app.core.data.common import (
++    assignment_ids_for_teachers,
++    deny,
++    ensure_teacher_access,
++    get_or_404,
++    scope_checks,
++)
+ from app.models.enums import RoleEnum
+ from app.features.teacher.models.teacher import Teacher
+ from app.features.teacher_check.models.teacher_check import TeacherCheck
++from app.features.user_assignment.models.user_assignment import UserAssignment
+ from app.features.teacher_check.schemas.teacher_check import (
+     TeacherCheckBulkCreate,
+     TeacherCheckCreate,
+@@ -42,6 +51,36 @@ class TeacherCheckService(WeeklySheetService):
+         self.ensure_manager()
+         self.ensure_class(teacher.class_id)
+ 
++    def _save(self, teacher: Teacher, data, action_date):
++        record = super()._save(teacher, data, action_date)
++        candidates = assignment_ids_for_teachers(
++            self.db, [teacher.id], teacher.class_id
++        )
++        assignment_id = data.teacher_assignment_id
++        if assignment_id is None:
++            if len(candidates) != 1:
++                raise HTTPException(
++                    status_code=status.HTTP_400_BAD_REQUEST,
++                    detail=(
++                        "A teacher_assignment_id is required when the servant "
++                        "does not have exactly one matching assignment."
++                    ),
++                )
++            assignment_id = candidates[0]
++        elif assignment_id not in candidates:
++            raise HTTPException(
++                status_code=status.HTTP_400_BAD_REQUEST,
++                detail="The assignment does not belong to this servant and class.",
++            )
++
++        assignment = get_or_404(
++            self.db, UserAssignment, assignment_id, "Teacher assignment"
++        )
++        record.teacher_assignment_id = assignment.id
++        record.class_id = assignment.class_id
++        record.church_id = assignment.church_id
++        return record
++
+     # route-facing signatures, kept explicit for the type hints
+     def create(self, data: TeacherCheckCreate) -> TeacherCheck:
+         return super().create(data)
+diff --git a/app/features/team/models/team.py b/app/features/team/models/team.py
+index ecae73f..07c5c19 100644
+--- a/app/features/team/models/team.py
++++ b/app/features/team/models/team.py
+@@ -2,8 +2,8 @@
+ 
+ A team belongs to exactly one church and one class. The name only has to be
+ unique inside that pair: two classes (or two churches) may both have a team
+-called "فريق النور". Membership lives in the two link tables, never on this
+-row, so a boy/servant can be added or removed without rewriting the team.
++called "فريق النور". Membership lives in ``team_assignments``, never on this
++row, so any role assignment can be added or removed without rewriting the team.
+ """
+ 
+ from sqlalchemy import (
+@@ -58,21 +58,26 @@ class Team(Base):
+     # Relationships
+     church = relationship("Church")
+     class_ = relationship("SchoolClass", back_populates="teams")
+-    members = relationship(
+-        "TeamMember", back_populates="team", cascade="all, delete-orphan"
+-    )
+-    teachers = relationship(
+-        "TeamTeacher", back_populates="team", cascade="all, delete-orphan"
++    assignments = relationship(
++        "TeamAssignment", back_populates="team", cascade="all, delete-orphan"
+     )
+ 
+     # Display helpers - response schemas read these without extra joins.
+     @property
+     def member_count(self) -> int:
+-        return len(self.members)
++        return sum(
++            row.assignment.role.name == "BOY"
++            for row in self.assignments
++            if row.assignment is not None and row.assignment.role is not None
++        )
+ 
+     @property
+     def teacher_count(self) -> int:
+-        return len(self.teachers)
++        return sum(
++            row.assignment.role.name == "TEACHER"
++            for row in self.assignments
++            if row.assignment is not None and row.assignment.role is not None
++        )
+ 
+     @property
+     def class_name(self) -> str | None:
+diff --git a/app/features/team/models/team_assignment.py b/app/features/team/models/team_assignment.py
+new file mode 100644
+index 0000000..f7bd8ea
+--- /dev/null
++++ b/app/features/team/models/team_assignment.py
+@@ -0,0 +1,41 @@
++"""A person assignment linked to a team."""
++
++from sqlalchemy import Column, DateTime, ForeignKey, Integer, UniqueConstraint, func
++from sqlalchemy.orm import relationship
++
++from app.db.database import Base
++
++
++class TeamAssignment(Base):
++    __tablename__ = "team_assignments"
++    __table_args__ = (
++        UniqueConstraint(
++            "team_id",
++            "assignment_id",
++            name="uq_team_assignments_team_assignment",
++        ),
++    )
++
++    id = Column(Integer, primary_key=True, index=True)
++    church_id = Column(
++        Integer,
++        ForeignKey("churches.id", ondelete="RESTRICT"),
++        nullable=False,
++        index=True,
++    )
++    team_id = Column(
++        Integer,
++        ForeignKey("teams.id", ondelete="CASCADE"),
++        nullable=False,
++    )
++    assignment_id = Column(
++        Integer,
++        ForeignKey("user_assignments.id", ondelete="CASCADE"),
++        nullable=False,
++        index=True,
++    )
++    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
++
++    church = relationship("Church")
++    team = relationship("Team", back_populates="assignments")
++    assignment = relationship("UserAssignment")
+diff --git a/app/features/team/models/team_member.py b/app/features/team/models/team_member.py
+deleted file mode 100644
+index 6177a17..0000000
+--- a/app/features/team/models/team_member.py
++++ /dev/null
+@@ -1,69 +0,0 @@
+-"""Team membership - which boys belong to which team.
+-
+-One row per (team, boy). ``church_id`` is copied from the team so the usual
+-church-first scope applies here too, exactly like ``groups``. The class is not
+-stored: it is reachable through the team and is validated when the link is
+-written.
+-"""
+-
+-from sqlalchemy import (
+-    Column,
+-    DateTime,
+-    ForeignKey,
+-    Integer,
+-    UniqueConstraint,
+-    func,
+-)
+-from sqlalchemy.orm import relationship
+-
+-from app.db.database import Base
+-
+-TABLE = "team_members"
+-
+-
+-class TeamMember(Base):
+-    """ولد داخل فريق: صف واحد لكل (فريق، ولد)."""
+-
+-    __tablename__ = TABLE
+-    __table_args__ = (
+-        UniqueConstraint("team_id", "boy_id", name="uq_team_members_team_id_boy_id"),
+-    )
+-
+-    id = Column(Integer, primary_key=True, index=True)
+-    church_id = Column(
+-        Integer,
+-        ForeignKey("churches.id", ondelete="RESTRICT"),
+-        nullable=False,
+-        index=True,
+-    )
+-    team_id = Column(
+-        Integer,
+-        ForeignKey("teams.id", ondelete="CASCADE"),
+-        nullable=False,
+-        index=True,
+-    )
+-    boy_id = Column(
+-        Integer,
+-        ForeignKey("boys.id", ondelete="CASCADE"),
+-        nullable=False,
+-        index=True,
+-    )
+-    created_at = Column(
+-        DateTime(timezone=True), nullable=False, server_default=func.now()
+-    )
+-
+-    # Relationships
+-    church = relationship("Church")
+-    team = relationship("Team", back_populates="members")
+-    boy = relationship("Boy", back_populates="team_memberships")
+-
+-    @property
+-    def boy_name(self) -> str | None:
+-        return self.boy.boy_name if self.boy is not None else None
+-
+-    @property
+-    def team_name(self) -> str | None:
+-        return self.team.team_name if self.team is not None else None
+-
+-    def __repr__(self) -> str:
+-        return f"<TeamMember id={self.id} team_id={self.team_id} boy_id={self.boy_id}>"
+diff --git a/app/features/team/models/team_teacher.py b/app/features/team/models/team_teacher.py
+deleted file mode 100644
+index 6ee9deb..0000000
+--- a/app/features/team/models/team_teacher.py
++++ /dev/null
+@@ -1,73 +0,0 @@
+-"""Team teachers - which servants are assigned to which team.
+-
+-One row per (team, teacher). Servants with no single class (the church-wide
+-amin) may be attached; a class servant must belong to the team's class. The
+-link is checked on write, not trusted from the client.
+-"""
+-
+-from sqlalchemy import (
+-    Column,
+-    DateTime,
+-    ForeignKey,
+-    Integer,
+-    UniqueConstraint,
+-    func,
+-)
+-from sqlalchemy.orm import relationship
+-
+-from app.db.database import Base
+-
+-TABLE = "team_teachers"
+-
+-
+-class TeamTeacher(Base):
+-    """خادم داخل فريق: صف واحد لكل (فريق، خادم)."""
+-
+-    __tablename__ = TABLE
+-    __table_args__ = (
+-        UniqueConstraint(
+-            "team_id", "teacher_id", name="uq_team_teachers_team_id_teacher_id"
+-        ),
+-    )
+-
+-    id = Column(Integer, primary_key=True, index=True)
+-    church_id = Column(
+-        Integer,
+-        ForeignKey("churches.id", ondelete="RESTRICT"),
+-        nullable=False,
+-        index=True,
+-    )
+-    team_id = Column(
+-        Integer,
+-        ForeignKey("teams.id", ondelete="CASCADE"),
+-        nullable=False,
+-        index=True,
+-    )
+-    teacher_id = Column(
+-        Integer,
+-        ForeignKey("teachers.id", ondelete="CASCADE"),
+-        nullable=False,
+-        index=True,
+-    )
+-    created_at = Column(
+-        DateTime(timezone=True), nullable=False, server_default=func.now()
+-    )
+-
+-    # Relationships
+-    church = relationship("Church")
+-    team = relationship("Team", back_populates="teachers")
+-    teacher = relationship("Teacher", back_populates="team_assignments")
+-
+-    @property
+-    def teacher_name(self) -> str | None:
+-        return self.teacher.teacher_name if self.teacher is not None else None
+-
+-    @property
+-    def team_name(self) -> str | None:
+-        return self.team.team_name if self.team is not None else None
+-
+-    def __repr__(self) -> str:
+-        return (
+-            f"<TeamTeacher id={self.id} team_id={self.team_id} "
+-            f"teacher_id={self.teacher_id}>"
+-        )
+diff --git a/app/features/team/schemas/team_member.py b/app/features/team/schemas/team_member.py
+index 59b5d2c..e981062 100644
+--- a/app/features/team/schemas/team_member.py
++++ b/app/features/team/schemas/team_member.py
+@@ -39,6 +39,7 @@ class TeamMemberResponse(ORMResponse):
+     id: int
+     church_id: int
+     team_id: int
++    assignment_id: int
+     boy_id: int
+     boy_name: str | None = None
+     team_name: str | None = None
+diff --git a/app/features/team/schemas/team_teacher.py b/app/features/team/schemas/team_teacher.py
+index cf658a5..d8d3373 100644
+--- a/app/features/team/schemas/team_teacher.py
++++ b/app/features/team/schemas/team_teacher.py
+@@ -39,6 +39,7 @@ class TeamTeacherResponse(ORMResponse):
+     id: int
+     church_id: int
+     team_id: int
++    assignment_id: int
+     teacher_id: int
+     teacher_name: str | None = None
+     team_name: str | None = None
+diff --git a/app/features/team/services/team.py b/app/features/team/services/team.py
+index cf74cab..0bb66ae 100644
+--- a/app/features/team/services/team.py
++++ b/app/features/team/services/team.py
+@@ -73,7 +73,7 @@ class TeamService(BaseService):
+             else team.church_id
+         )
+         if new_class_id != team.class_id or new_church_id != team.church_id:
+-            if team.members or team.teachers:
++            if team.assignments:
+                 raise HTTPException(
+                     status_code=status.HTTP_409_CONFLICT,
+                     detail="Move the team's boys and servants out first.",
+diff --git a/app/features/team/services/team_member.py b/app/features/team/services/team_member.py
+index a9a372d..983f6d5 100644
+--- a/app/features/team/services/team_member.py
++++ b/app/features/team/services/team_member.py
+@@ -1,4 +1,4 @@
+-"""Boys assigned to a team (أولاد الفريق)."""
++"""Boys assigned to a team through their BOY user assignment."""
+ 
+ from __future__ import annotations
+ 
+@@ -7,7 +7,8 @@ from sqlalchemy.orm import Query
+ 
+ from app.core.data.base import BaseService
+ from app.core.data.common import (
+-    apply_update,
++    assignment_ids_for_boys,
++    boy_ids_for_persons,
+     commit,
+     ensure_boy_access,
+     ensure_manager,
+@@ -18,80 +19,86 @@ from app.core.data.common import (
+     scoped_team,
+ )
+ from app.features.boy.models.boy import Boy
++from app.features.role.models.role import Role
+ from app.features.team.models.team import Team
+-from app.features.team.models.team_member import TeamMember
++from app.features.team.models.team_assignment import TeamAssignment
+ from app.features.team.schemas.team_member import (
+     TeamMemberBulkCreate,
+     TeamMemberCreate,
+     TeamMemberUnassign,
+     TeamMemberUpdate,
+ )
++from app.features.user_assignment.models.user_assignment import UserAssignment
+ 
+ 
+ class TeamMemberService(BaseService):
+-    """read : staff inside the team's church/class scope
+-    write: any amin inside the same scope
+-    """
++    """Compatibility API for boy memberships backed by team_assignments."""
+ 
+     def query(self) -> Query:
+         ensure_staff(self.user)
+-        query = scope_church(
+-            self.db.query(TeamMember), TeamMember, self.user
+-        ).join(Team, TeamMember.team_id == Team.id)
++        query = (
++            scope_church(self.db.query(TeamAssignment), TeamAssignment, self.user)
++            .join(Team, TeamAssignment.team_id == Team.id)
++            .join(UserAssignment, TeamAssignment.assignment_id == UserAssignment.id)
++            .join(Role, UserAssignment.role_id == Role.id)
++            .filter(Role.name == "BOY")
++        )
+         mine = my_class_ids(self.db, self.user)
+         return query if mine is None else query.filter(Team.class_id.in_(mine))
+ 
+-    def list(self, team_id: int | None = None, boy_id: int | None = None) -> list[TeamMember]:
++    def list(
++        self, team_id: int | None = None, boy_id: int | None = None
++    ) -> list[dict]:
+         query = self.query()
+         if team_id is not None:
+-            self._team(team_id)  # 404 when the team is outside this scope
+-            query = query.filter(TeamMember.team_id == team_id)
++            self._team(team_id)
++            query = query.filter(TeamAssignment.team_id == team_id)
+         if boy_id is not None:
+-            query = query.filter(TeamMember.boy_id == boy_id)
+-        return query.order_by(TeamMember.id).all()
++            ids = assignment_ids_for_boys(self.db, [boy_id])
++            query = query.filter(TeamAssignment.assignment_id.in_(ids))
++        return self._serialize(query.order_by(TeamAssignment.id).all())
+ 
+-    def get(self, row_id: int) -> TeamMember:
+-        row = self.query().filter(TeamMember.id == row_id).first()
+-        if row is None:
+-            raise HTTPException(
+-                status_code=status.HTTP_404_NOT_FOUND,
+-                detail=f"Team member {row_id} not found.",
+-            )
+-        return row
++    def get(self, row_id: int) -> dict:
++        row = self._row(row_id)
++        return self._serialize([row])[0]
+ 
+-    def create(self, data: TeamMemberCreate) -> TeamMember:
++    def create(self, data: TeamMemberCreate) -> dict:
+         ensure_manager(self.user)
+         team = self._team(data.team_id)
+         boy = self._boy(data.boy_id, team)
+-        row = TeamMember(
++        assignment_id = self._assignment_id(boy, team)
++        row = TeamAssignment(
+             team_id=team.id,
+-            boy_id=boy.id,
+-            church_id=self.church_for(class_id=team.class_id, person=boy),
++            assignment_id=assignment_id,
++            church_id=team.church_id,
+         )
+         self.db.add(row)
+         commit(self.db, f"Team member add team={team.id} boy={boy.id}")
+-        return row
++        return self._serialize([row])[0]
+ 
+     def bulk(self, data: TeamMemberBulkCreate) -> dict:
+-        """Add the boys who are not in the team yet; duplicates are skipped."""
+         ensure_manager(self.user)
+         team = self._team(data.team_id)
+         wanted = list(dict.fromkeys(data.boy_ids))
+         added = 0
+         for boy_id in wanted:
+             boy = self._boy(boy_id, team)
++            assignment_id = self._assignment_id(boy, team)
+             exists = (
+-                self.db.query(TeamMember.id)
+-                .filter(TeamMember.team_id == team.id, TeamMember.boy_id == boy.id)
++                self.db.query(TeamAssignment.id)
++                .filter(
++                    TeamAssignment.team_id == team.id,
++                    TeamAssignment.assignment_id == assignment_id,
++                )
+                 .first()
+             )
+             if exists is not None:
+                 continue
+             self.db.add(
+-                TeamMember(
++                TeamAssignment(
+                     team_id=team.id,
+-                    boy_id=boy.id,
+-                    church_id=self.church_for(class_id=team.class_id, person=boy),
++                    assignment_id=assignment_id,
++                    church_id=team.church_id,
+                 )
+             )
+             added += 1
+@@ -103,30 +110,37 @@ class TeamMemberService(BaseService):
+             "skipped": len(data.boy_ids) - added,
+         }
+ 
+-    def update(self, row_id: int, data: TeamMemberUpdate) -> TeamMember:
+-        row = self.get(row_id)
++    def update(self, row_id: int, data: TeamMemberUpdate) -> dict:
++        row = self._row(row_id)
+         ensure_manager(self.user)
+         team = self._team(data.team_id) if data.team_id is not None else self._team(row.team_id)
+-        boy_id = data.boy_id if data.boy_id is not None else row.boy_id
++        boy_id = data.boy_id
++        if boy_id is None:
++            boy_id = self._serialize([row])[0]["boy_id"]
+         boy = self._boy(boy_id, team)
+-        apply_update(row, data)
+         row.team_id = team.id
+-        row.boy_id = boy.id
++        row.assignment_id = self._assignment_id(boy, team)
+         row.church_id = team.church_id
+         commit(self.db, f"Team member update id={row_id}")
+-        return row
++        return self._serialize([row])[0]
+ 
+     def unassign(self, data: TeamMemberUnassign) -> dict:
+-        """Remove boys from one team, or from every team in this scope."""
+         ensure_manager(self.user)
+         team = self._team(data.team_id) if data.team_id is not None else None
+         removed = 0
+         for boy_id in dict.fromkeys(data.boy_ids):
+             boy = get_or_404(self.db, Boy, boy_id, "Boy")
+             ensure_boy_access(self.db, self.user, boy)
+-            query = self.query().filter(TeamMember.boy_id == boy.id)
++            assignment_ids = assignment_ids_for_boys(
++                self.db,
++                [boy.id],
++                team.class_id if team is not None else boy.class_id,
++            )
++            query = self.query().filter(
++                TeamAssignment.assignment_id.in_(assignment_ids)
++            )
+             if team is not None:
+-                query = query.filter(TeamMember.team_id == team.id)
++                query = query.filter(TeamAssignment.team_id == team.id)
+             for row in query.all():
+                 self.db.delete(row)
+                 removed += 1
+@@ -134,15 +148,23 @@ class TeamMemberService(BaseService):
+         return {"removed": removed}
+ 
+     def delete(self, row_id: int) -> None:
+-        row = self.get(row_id)
++        row = self._row(row_id)
+         ensure_manager(self.user)
+         self.db.delete(row)
+         commit(self.db, f"Team member delete id={row_id}")
+ 
+-    # -------------------------------------------------------------- internals
++    def _row(self, row_id: int) -> TeamAssignment:
++        row = self.query().filter(TeamAssignment.id == row_id).first()
++        if row is None:
++            raise HTTPException(
++                status_code=status.HTTP_404_NOT_FOUND,
++                detail=f"Team member {row_id} not found.",
++            )
++        return row
++
+     def _team(self, team_id: int) -> Team:
+         scope = scoped_team(self.db, self.user, team_id)
+-        if scope is None:  # pragma: no cover - called only with a real id
++        if scope is None:
+             raise HTTPException(
+                 status_code=status.HTTP_404_NOT_FOUND,
+                 detail=f"Team {team_id} not found.",
+@@ -158,3 +180,55 @@ class TeamMemberService(BaseService):
+                 detail=f"Boy '{boy.boy_name}' is not in that team's church/class.",
+             )
+         return boy
++
++    def _assignment_id(self, boy: Boy, team: Team) -> int:
++        ids = assignment_ids_for_boys(self.db, [boy.id], team.class_id)
++        if not ids:
++            raise HTTPException(
++                status_code=status.HTTP_400_BAD_REQUEST,
++                detail=f"Boy '{boy.boy_name}' has no assignment in that class.",
++            )
++        assignment = get_or_404(
++            self.db, UserAssignment, ids[0], "Boy assignment"
++        )
++        if (
++            assignment.church_id != team.church_id
++            or assignment.class_id != team.class_id
++            or assignment.is_active is False
++        ):
++            raise HTTPException(
++                status_code=status.HTTP_400_BAD_REQUEST,
++                detail=f"Boy '{boy.boy_name}' has no active assignment in that team.",
++            )
++        return assignment.id
++
++    def _serialize(self, rows: list[TeamAssignment]) -> list[dict]:
++        if not rows:
++            return []
++        person_ids = [row.assignment.person_id for row in rows]
++        boy_ids = boy_ids_for_persons(self.db, person_ids)
++        missing = [person_id for person_id in person_ids if person_id not in boy_ids]
++        if missing:
++            raise HTTPException(
++                status_code=status.HTTP_409_CONFLICT,
++                detail="A team assignment has no matching boy record.",
++            )
++        boys = {
++            boy.id: boy
++            for boy in self.db.query(Boy).filter(
++                Boy.id.in_([boy_ids[person_id] for person_id in person_ids])
++            )
++        }
++        return [
++            {
++                "id": row.id,
++                "church_id": row.church_id,
++                "team_id": row.team_id,
++                "assignment_id": row.assignment_id,
++                "boy_id": boy_ids[row.assignment.person_id],
++                "boy_name": boys[boy_ids[row.assignment.person_id]].boy_name,
++                "team_name": row.team.team_name,
++                "created_at": row.created_at,
++            }
++            for row in rows
++        ]
+diff --git a/app/features/team/services/team_teacher.py b/app/features/team/services/team_teacher.py
+index 442184a..65ffb79 100644
+--- a/app/features/team/services/team_teacher.py
++++ b/app/features/team/services/team_teacher.py
+@@ -1,4 +1,4 @@
+-"""Servants assigned to a team (خدم الفريق)."""
++"""Servants assigned to a team through their TEACHER user assignment."""
+ 
+ from __future__ import annotations
+ 
+@@ -7,18 +7,19 @@ from sqlalchemy.orm import Query
+ 
+ from app.core.data.base import BaseService
+ from app.core.data.common import (
+-    apply_update,
++    assignment_ids_for_teachers,
+     commit,
+     ensure_manager,
+     ensure_staff,
+-    ensure_teacher_access,
+     get_or_404,
+     my_class_ids,
+     scope_church,
+     scoped_team,
++    teacher_ids_for_persons,
+ )
++from app.features.role.models.role import Role
+ from app.features.team.models.team import Team
+-from app.features.team.models.team_teacher import TeamTeacher
++from app.features.team.models.team_assignment import TeamAssignment
+ from app.features.team.schemas.team_teacher import (
+     TeamTeacherBulkCreate,
+     TeamTeacherCreate,
+@@ -26,53 +27,53 @@ from app.features.team.schemas.team_teacher import (
+     TeamTeacherUpdate,
+ )
+ from app.features.teacher.models.teacher import Teacher
++from app.features.user_assignment.models.user_assignment import UserAssignment
+ 
+ 
+ class TeamTeacherService(BaseService):
+-    """read : staff inside the team's church/class scope
+-    write: any amin inside the same scope
+-    """
++    """Compatibility API for servant memberships backed by team_assignments."""
+ 
+     def query(self) -> Query:
+         ensure_staff(self.user)
+-        query = scope_church(
+-            self.db.query(TeamTeacher), TeamTeacher, self.user
+-        ).join(Team, TeamTeacher.team_id == Team.id)
++        query = (
++            scope_church(self.db.query(TeamAssignment), TeamAssignment, self.user)
++            .join(Team, TeamAssignment.team_id == Team.id)
++            .join(UserAssignment, TeamAssignment.assignment_id == UserAssignment.id)
++            .join(Role, UserAssignment.role_id == Role.id)
++            .filter(Role.name == "TEACHER")
++        )
+         mine = my_class_ids(self.db, self.user)
+         return query if mine is None else query.filter(Team.class_id.in_(mine))
+ 
+     def list(
+         self, team_id: int | None = None, teacher_id: int | None = None
+-    ) -> list[TeamTeacher]:
++    ) -> list[dict]:
+         query = self.query()
+         if team_id is not None:
+             self._team(team_id)
+-            query = query.filter(TeamTeacher.team_id == team_id)
++            query = query.filter(TeamAssignment.team_id == team_id)
+         if teacher_id is not None:
+-            query = query.filter(TeamTeacher.teacher_id == teacher_id)
+-        return query.order_by(TeamTeacher.id).all()
++            ids = assignment_ids_for_teachers(self.db, [teacher_id])
++            query = query.filter(TeamAssignment.assignment_id.in_(ids))
++        return self._serialize(query.order_by(TeamAssignment.id).all())
+ 
+-    def get(self, row_id: int) -> TeamTeacher:
+-        row = self.query().filter(TeamTeacher.id == row_id).first()
+-        if row is None:
+-            raise HTTPException(
+-                status_code=status.HTTP_404_NOT_FOUND,
+-                detail=f"Team teacher {row_id} not found.",
+-            )
+-        return row
++    def get(self, row_id: int) -> dict:
++        row = self._row(row_id)
++        return self._serialize([row])[0]
+ 
+-    def create(self, data: TeamTeacherCreate) -> TeamTeacher:
++    def create(self, data: TeamTeacherCreate) -> dict:
+         ensure_manager(self.user)
+         team = self._team(data.team_id)
+         servant = self._teacher(data.teacher_id, team)
+-        row = TeamTeacher(
++        assignment_id = self._assignment_id(servant, team)
++        row = TeamAssignment(
+             team_id=team.id,
+-            teacher_id=servant.id,
+-            church_id=self.church_for(class_id=team.class_id, person=servant),
++            assignment_id=assignment_id,
++            church_id=team.church_id,
+         )
+         self.db.add(row)
+         commit(self.db, f"Team teacher add team={team.id} teacher={servant.id}")
+-        return row
++        return self._serialize([row])[0]
+ 
+     def bulk(self, data: TeamTeacherBulkCreate) -> dict:
+         ensure_manager(self.user)
+@@ -81,21 +82,22 @@ class TeamTeacherService(BaseService):
+         added = 0
+         for teacher_id in wanted:
+             servant = self._teacher(teacher_id, team)
++            assignment_id = self._assignment_id(servant, team)
+             exists = (
+-                self.db.query(TeamTeacher.id)
++                self.db.query(TeamAssignment.id)
+                 .filter(
+-                    TeamTeacher.team_id == team.id,
+-                    TeamTeacher.teacher_id == servant.id,
++                    TeamAssignment.team_id == team.id,
++                    TeamAssignment.assignment_id == assignment_id,
+                 )
+                 .first()
+             )
+             if exists is not None:
+                 continue
+             self.db.add(
+-                TeamTeacher(
++                TeamAssignment(
+                     team_id=team.id,
+-                    teacher_id=servant.id,
+-                    church_id=self.church_for(class_id=team.class_id, person=servant),
++                    assignment_id=assignment_id,
++                    church_id=team.church_id,
+                 )
+             )
+             added += 1
+@@ -107,22 +109,23 @@ class TeamTeacherService(BaseService):
+             "skipped": len(data.teacher_ids) - added,
+         }
+ 
+-    def update(self, row_id: int, data: TeamTeacherUpdate) -> TeamTeacher:
+-        row = self.get(row_id)
++    def update(self, row_id: int, data: TeamTeacherUpdate) -> dict:
++        row = self._row(row_id)
+         ensure_manager(self.user)
+         team = (
+             self._team(data.team_id)
+             if data.team_id is not None
+             else self._team(row.team_id)
+         )
+-        teacher_id = data.teacher_id if data.teacher_id is not None else row.teacher_id
++        teacher_id = data.teacher_id
++        if teacher_id is None:
++            teacher_id = self._serialize([row])[0]["teacher_id"]
+         servant = self._teacher(teacher_id, team)
+-        apply_update(row, data)
+         row.team_id = team.id
+-        row.teacher_id = servant.id
++        row.assignment_id = self._assignment_id(servant, team)
+         row.church_id = team.church_id
+         commit(self.db, f"Team teacher update id={row_id}")
+-        return row
++        return self._serialize([row])[0]
+ 
+     def unassign(self, data: TeamTeacherUnassign) -> dict:
+         ensure_manager(self.user)
+@@ -130,10 +133,14 @@ class TeamTeacherService(BaseService):
+         removed = 0
+         for teacher_id in dict.fromkeys(data.teacher_ids):
+             servant = get_or_404(self.db, Teacher, teacher_id, "Servant")
+-            ensure_teacher_access(self.db, self.user, servant)
+-            query = self.query().filter(TeamTeacher.teacher_id == servant.id)
++            ids = assignment_ids_for_teachers(
++                self.db,
++                [servant.id],
++                team.class_id if team is not None else None,
++            )
++            query = self.query().filter(TeamAssignment.assignment_id.in_(ids))
+             if team is not None:
+-                query = query.filter(TeamTeacher.team_id == team.id)
++                query = query.filter(TeamAssignment.team_id == team.id)
+             for row in query.all():
+                 self.db.delete(row)
+                 removed += 1
+@@ -141,15 +148,23 @@ class TeamTeacherService(BaseService):
+         return {"removed": removed}
+ 
+     def delete(self, row_id: int) -> None:
+-        row = self.get(row_id)
++        row = self._row(row_id)
+         ensure_manager(self.user)
+         self.db.delete(row)
+         commit(self.db, f"Team teacher delete id={row_id}")
+ 
+-    # -------------------------------------------------------------- internals
++    def _row(self, row_id: int) -> TeamAssignment:
++        row = self.query().filter(TeamAssignment.id == row_id).first()
++        if row is None:
++            raise HTTPException(
++                status_code=status.HTTP_404_NOT_FOUND,
++                detail=f"Team teacher {row_id} not found.",
++            )
++        return row
++
+     def _team(self, team_id: int) -> Team:
+         scope = scoped_team(self.db, self.user, team_id)
+-        if scope is None:  # pragma: no cover - called only with a real id
++        if scope is None:
+             raise HTTPException(
+                 status_code=status.HTTP_404_NOT_FOUND,
+                 detail=f"Team {team_id} not found.",
+@@ -158,15 +173,68 @@ class TeamTeacherService(BaseService):
+ 
+     def _teacher(self, teacher_id: int, team: Team) -> Teacher:
+         servant = get_or_404(self.db, Teacher, teacher_id, "Servant")
+-        ensure_teacher_access(self.db, self.user, servant)
+         if servant.church_id != team.church_id:
+             raise HTTPException(
+                 status_code=status.HTTP_400_BAD_REQUEST,
+                 detail=f"Servant '{servant.teacher_name}' is not in that team's church.",
+             )
+-        if servant.class_id is not None and servant.class_id != team.class_id:
++        return servant
++
++    def _assignment_id(self, servant: Teacher, team: Team) -> int:
++        ids = assignment_ids_for_teachers(self.db, [servant.id], team.class_id)
++        if not ids:
+             raise HTTPException(
+                 status_code=status.HTTP_400_BAD_REQUEST,
+-                detail=f"Servant '{servant.teacher_name}' is not in that team's class.",
++                detail=f"Servant '{servant.teacher_name}' has no assignment in that class.",
+             )
+-        return servant
++        assignment = get_or_404(
++            self.db, UserAssignment, ids[0], "Teacher assignment"
++        )
++        if (
++            assignment.church_id != team.church_id
++            or assignment.class_id != team.class_id
++            or assignment.is_active is False
++        ):
++            raise HTTPException(
++                status_code=status.HTTP_400_BAD_REQUEST,
++                detail=(
++                    f"Servant '{servant.teacher_name}' has no active assignment "
++                    "in that team."
++                ),
++            )
++        return assignment.id
++
++    def _serialize(self, rows: list[TeamAssignment]) -> list[dict]:
++        if not rows:
++            return []
++        person_ids = [row.assignment.person_id for row in rows]
++        teacher_ids = teacher_ids_for_persons(self.db, person_ids)
++        missing = [
++            person_id for person_id in person_ids if person_id not in teacher_ids
++        ]
++        if missing:
++            raise HTTPException(
++                status_code=status.HTTP_409_CONFLICT,
++                detail="A team assignment has no matching servant record.",
++            )
++        teachers = {
++            teacher.id: teacher
++            for teacher in self.db.query(Teacher).filter(
++                Teacher.id.in_([teacher_ids[person_id] for person_id in person_ids])
++            )
++        }
++        return [
++            {
++                "id": row.id,
++                "church_id": row.church_id,
++                "team_id": row.team_id,
++                "assignment_id": row.assignment_id,
++                "teacher_id": teacher_ids[row.assignment.person_id],
++                "teacher_name": teachers[
++                    teacher_ids[row.assignment.person_id]
++                ].teacher_name,
++                "team_name": row.team.team_name,
++                "created_at": row.created_at,
++            }
++            for row in rows
++        ]
+diff --git a/app/models/__init__.py b/app/models/__init__.py
+index 248bf00..1b67e54 100644
+--- a/app/models/__init__.py
++++ b/app/models/__init__.py
+@@ -17,8 +17,7 @@ _MODEL_MODULES = {
+     "SchoolClass": "app.features.school_class.models.school_class",
+     "Subscription": "app.features.subscription.models.subscription",
+     "Team": "app.features.team.models.team",
+-    "TeamMember": "app.features.team.models.team_member",
+-    "TeamTeacher": "app.features.team.models.team_teacher",
++    "TeamAssignment": "app.features.team.models.team_assignment",
+     "Task": "app.features.task.models.task",
+     "TaskValue": "app.features.task_value.models.task_value",
+     "Teacher": "app.features.teacher.models.teacher",

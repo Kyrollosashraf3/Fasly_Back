@@ -39,6 +39,7 @@ class TeamMemberResponse(ORMResponse):
     id: int
     church_id: int
     team_id: int
+    assignment_id: int
     boy_id: int
     boy_name: str | None = None
     team_name: str | None = None

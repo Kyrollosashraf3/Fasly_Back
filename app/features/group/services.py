@@ -13,6 +13,7 @@ from app.core.data.base import BaseService
 from app.core.data.common import (
     annotate_follow_ups,
     assignment_ids_for_boys,
+    assignment_ids_for_teachers,
     commit,
     ensure_boy_access,
     ensure_manager,
@@ -170,22 +171,56 @@ class GroupsService(BaseService):
         the previous row is dropped before the new one is added."""
         ensure_manager(self.user)
         servant = get_or_404(self.db, Teacher, teacher_id, "Servant")
-        self.ensure_class(servant.class_id)
 
         assigned = 0
         for boy_id in dict.fromkeys(boy_ids):  # de-dupe, keep order
             boy = get_or_404(self.db, Boy, boy_id, "Boy")
             ensure_boy_access(self.db, self.user, boy)
-            if boy.class_id != servant.class_id:
+            self.ensure_class(boy.class_id)
+            boy_assignment_ids = assignment_ids_for_boys(
+                self.db, [boy.id], boy.class_id
+            )
+            teacher_assignment_ids = assignment_ids_for_teachers(
+                self.db, [servant.id], boy.class_id
+            )
+            if not boy_assignment_ids or not teacher_assignment_ids:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Boy '{boy.boy_name}' is not in the servant's class.",
+                    detail=(
+                        f"Boy '{boy.boy_name}' or servant "
+                        f"'{servant.teacher_name}' has no assignment in that class."
+                    ),
                 )
-            self._unfile(boy.id)
+            boy_assignment_id = boy_assignment_ids[0]
+            teacher_assignment_id = teacher_assignment_ids[0]
+            boy_assignment = get_or_404(
+                self.db, UserAssignment, boy_assignment_id, "Boy assignment"
+            )
+            teacher_assignment = get_or_404(
+                self.db,
+                UserAssignment,
+                teacher_assignment_id,
+                "Teacher assignment",
+            )
+            if (
+                boy_assignment.church_id != boy.church_id
+                or teacher_assignment.church_id != boy.church_id
+                or boy_assignment.class_id != boy.class_id
+                or teacher_assignment.class_id != boy.class_id
+                or boy_assignment.is_active is False
+                or teacher_assignment.is_active is False
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Both assignments must be active in the boy's church and class.",
+                )
+            self._unfile(boy_assignment_id)
             self.db.add(
                 Group(
                     teacher_id=servant.id,
                     boy_id=boy.id,
+                    teacher_assignment_id=teacher_assignment_id,
+                    boy_assignment_id=boy_assignment_id,
                     church_id=self.church_for(
                         class_id=boy.class_id, person=boy
                     ),
@@ -206,7 +241,11 @@ class GroupsService(BaseService):
         for boy_id in dict.fromkeys(boy_ids):
             boy = get_or_404(self.db, Boy, boy_id, "Boy")
             ensure_boy_access(self.db, self.user, boy)
-            removed += self._unfile(boy.id)
+            assignment_ids = assignment_ids_for_boys(
+                self.db, [boy.id], boy.class_id
+            )
+            for assignment_id in assignment_ids:
+                removed += self._unfile(assignment_id)
         commit(self.db, f"Group unassign boys={removed}")
         return {"removed": removed}
 
@@ -266,8 +305,10 @@ class GroupsService(BaseService):
             )
         ]
 
-    def _unfile(self, boy_id: int) -> int:
-        return self.db.query(Group).filter(Group.boy_id == boy_id).delete(
+    def _unfile(self, boy_assignment_id: int) -> int:
+        return self.db.query(Group).filter(
+            Group.boy_assignment_id == boy_assignment_id
+        ).delete(
             synchronize_session=False
         )
 

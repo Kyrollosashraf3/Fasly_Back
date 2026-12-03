@@ -57,8 +57,7 @@ from app.models.enums import RoleEnum
 from app.features.follow_up.models.follow_up import FollowUp
 from app.features.school_class.models.school_class import SchoolClass
 from app.features.team.models.team import Team
-from app.features.team.models.team_member import TeamMember
-from app.features.team.models.team_teacher import TeamTeacher
+from app.features.team.models.team_assignment import TeamAssignment
 from app.features.teacher.models.teacher import Teacher
 from app.features.teacher_check.models.teacher_check import TeacherCheck
 from app.features.user.models.user import User
@@ -713,20 +712,22 @@ def scoped_team(db: Session, user: User, team_id: int | None) -> TeamScope | Non
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Team {team_id} not found.",
         )
-    boy_ids = [
-        row[0]
-        for row in db.query(TeamMember.boy_id).filter(
-            TeamMember.team_id == team.id,
-            TeamMember.church_id == team.church_id,
+    assignments = (
+        db.query(UserAssignment.person_id, Role.name)
+        .join(TeamAssignment, TeamAssignment.assignment_id == UserAssignment.id)
+        .join(Role, Role.id == UserAssignment.role_id)
+        .filter(
+            TeamAssignment.team_id == team.id,
+            TeamAssignment.church_id == team.church_id,
         )
+        .all()
+    )
+    boy_person_ids = [person_id for person_id, role in assignments if role == "BOY"]
+    teacher_person_ids = [
+        person_id for person_id, role in assignments if role == "TEACHER"
     ]
-    teacher_ids = [
-        row[0]
-        for row in db.query(TeamTeacher.teacher_id).filter(
-            TeamTeacher.team_id == team.id,
-            TeamTeacher.church_id == team.church_id,
-        )
-    ]
+    boy_ids = list(boy_ids_for_persons(db, boy_person_ids).values())
+    teacher_ids = list(teacher_ids_for_persons(db, teacher_person_ids).values())
     return TeamScope(
         team_id=team.id,
         church_id=team.church_id,

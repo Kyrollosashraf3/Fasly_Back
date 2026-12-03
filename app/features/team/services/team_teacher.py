@@ -1,4 +1,4 @@
-"""Servants assigned to a team (خدم الفريق)."""
+"""Servants assigned to a team through their TEACHER user assignment."""
 
 from __future__ import annotations
 
@@ -7,18 +7,19 @@ from sqlalchemy.orm import Query
 
 from app.core.data.base import BaseService
 from app.core.data.common import (
-    apply_update,
+    assignment_ids_for_teachers,
     commit,
     ensure_manager,
     ensure_staff,
-    ensure_teacher_access,
     get_or_404,
     my_class_ids,
     scope_church,
     scoped_team,
+    teacher_ids_for_persons,
 )
+from app.features.role.models.role import Role
 from app.features.team.models.team import Team
-from app.features.team.models.team_teacher import TeamTeacher
+from app.features.team.models.team_assignment import TeamAssignment
 from app.features.team.schemas.team_teacher import (
     TeamTeacherBulkCreate,
     TeamTeacherCreate,
@@ -26,53 +27,53 @@ from app.features.team.schemas.team_teacher import (
     TeamTeacherUpdate,
 )
 from app.features.teacher.models.teacher import Teacher
+from app.features.user_assignment.models.user_assignment import UserAssignment
 
 
 class TeamTeacherService(BaseService):
-    """read : staff inside the team's church/class scope
-    write: any amin inside the same scope
-    """
+    """Compatibility API for servant memberships backed by team_assignments."""
 
     def query(self) -> Query:
         ensure_staff(self.user)
-        query = scope_church(
-            self.db.query(TeamTeacher), TeamTeacher, self.user
-        ).join(Team, TeamTeacher.team_id == Team.id)
+        query = (
+            scope_church(self.db.query(TeamAssignment), TeamAssignment, self.user)
+            .join(Team, TeamAssignment.team_id == Team.id)
+            .join(UserAssignment, TeamAssignment.assignment_id == UserAssignment.id)
+            .join(Role, UserAssignment.role_id == Role.id)
+            .filter(Role.name == "TEACHER")
+        )
         mine = my_class_ids(self.db, self.user)
         return query if mine is None else query.filter(Team.class_id.in_(mine))
 
     def list(
         self, team_id: int | None = None, teacher_id: int | None = None
-    ) -> list[TeamTeacher]:
+    ) -> list[dict]:
         query = self.query()
         if team_id is not None:
             self._team(team_id)
-            query = query.filter(TeamTeacher.team_id == team_id)
+            query = query.filter(TeamAssignment.team_id == team_id)
         if teacher_id is not None:
-            query = query.filter(TeamTeacher.teacher_id == teacher_id)
-        return query.order_by(TeamTeacher.id).all()
+            ids = assignment_ids_for_teachers(self.db, [teacher_id])
+            query = query.filter(TeamAssignment.assignment_id.in_(ids))
+        return self._serialize(query.order_by(TeamAssignment.id).all())
 
-    def get(self, row_id: int) -> TeamTeacher:
-        row = self.query().filter(TeamTeacher.id == row_id).first()
-        if row is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Team teacher {row_id} not found.",
-            )
-        return row
+    def get(self, row_id: int) -> dict:
+        row = self._row(row_id)
+        return self._serialize([row])[0]
 
-    def create(self, data: TeamTeacherCreate) -> TeamTeacher:
+    def create(self, data: TeamTeacherCreate) -> dict:
         ensure_manager(self.user)
         team = self._team(data.team_id)
         servant = self._teacher(data.teacher_id, team)
-        row = TeamTeacher(
+        assignment_id = self._assignment_id(servant, team)
+        row = TeamAssignment(
             team_id=team.id,
-            teacher_id=servant.id,
-            church_id=self.church_for(class_id=team.class_id, person=servant),
+            assignment_id=assignment_id,
+            church_id=team.church_id,
         )
         self.db.add(row)
         commit(self.db, f"Team teacher add team={team.id} teacher={servant.id}")
-        return row
+        return self._serialize([row])[0]
 
     def bulk(self, data: TeamTeacherBulkCreate) -> dict:
         ensure_manager(self.user)
@@ -81,21 +82,22 @@ class TeamTeacherService(BaseService):
         added = 0
         for teacher_id in wanted:
             servant = self._teacher(teacher_id, team)
+            assignment_id = self._assignment_id(servant, team)
             exists = (
-                self.db.query(TeamTeacher.id)
+                self.db.query(TeamAssignment.id)
                 .filter(
-                    TeamTeacher.team_id == team.id,
-                    TeamTeacher.teacher_id == servant.id,
+                    TeamAssignment.team_id == team.id,
+                    TeamAssignment.assignment_id == assignment_id,
                 )
                 .first()
             )
             if exists is not None:
                 continue
             self.db.add(
-                TeamTeacher(
+                TeamAssignment(
                     team_id=team.id,
-                    teacher_id=servant.id,
-                    church_id=self.church_for(class_id=team.class_id, person=servant),
+                    assignment_id=assignment_id,
+                    church_id=team.church_id,
                 )
             )
             added += 1
@@ -107,22 +109,23 @@ class TeamTeacherService(BaseService):
             "skipped": len(data.teacher_ids) - added,
         }
 
-    def update(self, row_id: int, data: TeamTeacherUpdate) -> TeamTeacher:
-        row = self.get(row_id)
+    def update(self, row_id: int, data: TeamTeacherUpdate) -> dict:
+        row = self._row(row_id)
         ensure_manager(self.user)
         team = (
             self._team(data.team_id)
             if data.team_id is not None
             else self._team(row.team_id)
         )
-        teacher_id = data.teacher_id if data.teacher_id is not None else row.teacher_id
+        teacher_id = data.teacher_id
+        if teacher_id is None:
+            teacher_id = self._serialize([row])[0]["teacher_id"]
         servant = self._teacher(teacher_id, team)
-        apply_update(row, data)
         row.team_id = team.id
-        row.teacher_id = servant.id
+        row.assignment_id = self._assignment_id(servant, team)
         row.church_id = team.church_id
         commit(self.db, f"Team teacher update id={row_id}")
-        return row
+        return self._serialize([row])[0]
 
     def unassign(self, data: TeamTeacherUnassign) -> dict:
         ensure_manager(self.user)
@@ -130,10 +133,14 @@ class TeamTeacherService(BaseService):
         removed = 0
         for teacher_id in dict.fromkeys(data.teacher_ids):
             servant = get_or_404(self.db, Teacher, teacher_id, "Servant")
-            ensure_teacher_access(self.db, self.user, servant)
-            query = self.query().filter(TeamTeacher.teacher_id == servant.id)
+            ids = assignment_ids_for_teachers(
+                self.db,
+                [servant.id],
+                team.class_id if team is not None else None,
+            )
+            query = self.query().filter(TeamAssignment.assignment_id.in_(ids))
             if team is not None:
-                query = query.filter(TeamTeacher.team_id == team.id)
+                query = query.filter(TeamAssignment.team_id == team.id)
             for row in query.all():
                 self.db.delete(row)
                 removed += 1
@@ -141,15 +148,23 @@ class TeamTeacherService(BaseService):
         return {"removed": removed}
 
     def delete(self, row_id: int) -> None:
-        row = self.get(row_id)
+        row = self._row(row_id)
         ensure_manager(self.user)
         self.db.delete(row)
         commit(self.db, f"Team teacher delete id={row_id}")
 
-    # -------------------------------------------------------------- internals
+    def _row(self, row_id: int) -> TeamAssignment:
+        row = self.query().filter(TeamAssignment.id == row_id).first()
+        if row is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Team teacher {row_id} not found.",
+            )
+        return row
+
     def _team(self, team_id: int) -> Team:
         scope = scoped_team(self.db, self.user, team_id)
-        if scope is None:  # pragma: no cover - called only with a real id
+        if scope is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Team {team_id} not found.",
@@ -158,15 +173,68 @@ class TeamTeacherService(BaseService):
 
     def _teacher(self, teacher_id: int, team: Team) -> Teacher:
         servant = get_or_404(self.db, Teacher, teacher_id, "Servant")
-        ensure_teacher_access(self.db, self.user, servant)
         if servant.church_id != team.church_id:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Servant '{servant.teacher_name}' is not in that team's church.",
             )
-        if servant.class_id is not None and servant.class_id != team.class_id:
+        return servant
+
+    def _assignment_id(self, servant: Teacher, team: Team) -> int:
+        ids = assignment_ids_for_teachers(self.db, [servant.id], team.class_id)
+        if not ids:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Servant '{servant.teacher_name}' is not in that team's class.",
+                detail=f"Servant '{servant.teacher_name}' has no assignment in that class.",
             )
-        return servant
+        assignment = get_or_404(
+            self.db, UserAssignment, ids[0], "Teacher assignment"
+        )
+        if (
+            assignment.church_id != team.church_id
+            or assignment.class_id != team.class_id
+            or assignment.is_active is False
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Servant '{servant.teacher_name}' has no active assignment "
+                    "in that team."
+                ),
+            )
+        return assignment.id
+
+    def _serialize(self, rows: list[TeamAssignment]) -> list[dict]:
+        if not rows:
+            return []
+        person_ids = [row.assignment.person_id for row in rows]
+        teacher_ids = teacher_ids_for_persons(self.db, person_ids)
+        missing = [
+            person_id for person_id in person_ids if person_id not in teacher_ids
+        ]
+        if missing:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A team assignment has no matching servant record.",
+            )
+        teachers = {
+            teacher.id: teacher
+            for teacher in self.db.query(Teacher).filter(
+                Teacher.id.in_([teacher_ids[person_id] for person_id in person_ids])
+            )
+        }
+        return [
+            {
+                "id": row.id,
+                "church_id": row.church_id,
+                "team_id": row.team_id,
+                "assignment_id": row.assignment_id,
+                "teacher_id": teacher_ids[row.assignment.person_id],
+                "teacher_name": teachers[
+                    teacher_ids[row.assignment.person_id]
+                ].teacher_name,
+                "team_name": row.team.team_name,
+                "created_at": row.created_at,
+            }
+            for row in rows
+        ]
