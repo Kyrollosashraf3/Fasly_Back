@@ -35,9 +35,10 @@ class Boy(Base):
     ``last_visit_date`` mirrors :attr:`Teacher.last_visit_date`: the last
     confession/visit recorded for this boy. NULL until it happens.
 
-    ``follow_ups`` are history and are NOT cascade-deleted: the FK is RESTRICT,
-    so a boy with recorded history cannot be dropped by accident. Attendance is
-    no longer keyed on this table; it hangs off ``user_assignments``.
+    Follow-ups and attendance are no longer keyed on this table; both hang off
+    ``user_assignments`` (the boy's ``BOY`` assignment). History is never
+    cascade-deleted: the assignment FK is RESTRICT, so a boy with recorded
+    history cannot be dropped by accident.
     """
 
     __tablename__ = TABLE
@@ -102,7 +103,6 @@ class Boy(Base):
     user = relationship(
         "User", back_populates="boy", uselist=False, cascade="all, delete-orphan"
     )
-    follow_ups = relationship("FollowUp", back_populates="boy")
     groups = relationship("Group", back_populates="boy", cascade="all, delete-orphan")
     subscriptions = relationship("Subscription", back_populates="boy")
     trip_attendances = relationship("TripAttendance", back_populates="boy")

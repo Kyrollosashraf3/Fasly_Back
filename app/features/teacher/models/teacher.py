@@ -32,9 +32,10 @@ class Teacher(Base):
     ``class_id`` is NULL for a church-wide (super) admin: those servants do
     not belong to one class, their scope is every class.
 
-    ``follow_ups``/``teacher_checks`` are history and are NOT cascade-deleted:
-    the FK is RESTRICT, so a servant with recorded history cannot be dropped
-    by accident.
+    Follow-ups and reviews are history and are NOT cascade-deleted: the FK is
+    RESTRICT, so a servant with recorded history cannot be dropped by
+    accident. A follow-up names the servant through his ``TEACHER``
+    assignment, not through this table.
     """
 
     __tablename__ = TABLE
@@ -94,7 +95,6 @@ class Teacher(Base):
     servant_trip_subscriptions = relationship(
         "ServantTripSubscription", back_populates="teacher"
     )
-    follow_ups = relationship("FollowUp", back_populates="teacher")
     teacher_follow_ups = relationship(
         "TeacherFollowUp", back_populates="teacher"
     )

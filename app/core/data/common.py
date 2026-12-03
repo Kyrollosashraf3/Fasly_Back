@@ -393,10 +393,11 @@ def scope_classes(db: Session, query: Query, model, user: User) -> Query:
 def scope_boys(db: Session, query: Query, model, user: User, boy_column) -> Query:
     """Keep only rows attached to a boy this login may see.
 
-    ``boy_column`` is the id column holding the boy (``Boy.id``,
-    ``FollowUp.boy_id``). Every one of those tables also carries ``class_id``,
-    so the class filter needs no join. Attendance is keyed on
-    ``user_assignments`` now; use :func:`scope_attendance` for it.
+    ``boy_column`` is the id column holding the boy (``Boy.id`` today; follow-up
+    history is keyed on ``user_assignments`` instead, so use
+    :func:`scope_follow_ups` for it). Every one of those tables also carries
+    ``class_id``, so the class filter needs no join. Attendance is keyed on
+    ``user_assignments`` too; use :func:`scope_attendance` for it.
     """
     if user.role == RoleEnum.USER:
         return scope_church(query, model, user).filter(boy_column == user.boy_id)
@@ -473,13 +474,85 @@ def boy_ids_for_persons(
     return out
 
 
+def person_ids_for_teachers(db: Session, teacher_ids: Iterable[int]) -> dict[int, int]:
+    """Map ``Teacher.id`` -> ``Person.id`` through the shared phone handle.
+
+    The same rule as :func:`person_ids_for_boys`: ``persons`` and ``teachers``
+    are independent tables, so a servant and his person row are matched when
+    they share a phone inside the same church.
+    """
+    ids = list(dict.fromkeys(int(teacher_id) for teacher_id in teacher_ids))
+    if not ids:
+        return {}
+    rows = (
+        db.query(Teacher.id, Person.id)
+        .join(
+            Person,
+            and_(Person.phone == Teacher.phone, Person.church_id == Teacher.church_id),
+        )
+        .filter(Teacher.id.in_(ids), Teacher.phone.isnot(None))
+        .order_by(Teacher.id, Person.id)
+        .all()
+    )
+    out: dict[int, int] = {}
+    for teacher_id, person_id in rows:
+        out.setdefault(int(teacher_id), int(person_id))
+    return out
+
+
+def teacher_ids_for_persons(
+    db: Session, person_ids: Iterable[int]
+) -> dict[int, int]:
+    """Inverse of :func:`person_ids_for_teachers`: ``Person.id`` -> ``Teacher.id``."""
+    ids = list(dict.fromkeys(int(person_id) for person_id in person_ids))
+    if not ids:
+        return {}
+    rows = (
+        db.query(Person.id, Teacher.id)
+        .join(
+            Teacher,
+            and_(Teacher.phone == Person.phone, Teacher.church_id == Person.church_id),
+        )
+        .filter(Person.id.in_(ids), Person.phone.isnot(None))
+        .order_by(Person.id, Teacher.id)
+        .all()
+    )
+    out: dict[int, int] = {}
+    for person_id, teacher_id in rows:
+        out.setdefault(int(person_id), int(teacher_id))
+    return out
+
+
 def person_id_for_user(db: Session, user: User) -> int | None:
-    """The person row behind a login, with the legacy boy/phone fallback."""
+    """The person row behind a login, with the legacy boy/teacher fallback."""
     if user.person_id is not None:
         return int(user.person_id)
-    if user.boy_id is None:
-        return None
-    return person_ids_for_boys(db, [user.boy_id]).get(int(user.boy_id))
+    if user.boy_id is not None:
+        return person_ids_for_boys(db, [user.boy_id]).get(int(user.boy_id))
+    if user.teacher_id is not None:
+        return person_ids_for_teachers(db, [user.teacher_id]).get(int(user.teacher_id))
+    return None
+
+
+def assignment_ids_for_person(
+    db: Session,
+    person_id: int | None,
+    class_id: int | None = None,
+    role_name: str | None = None,
+) -> list[int]:
+    """Assignments held by one person, optionally narrowed to role / class."""
+    if person_id is None:
+        return []
+    query = db.query(UserAssignment.id).filter(
+        UserAssignment.person_id == int(person_id)
+    )
+    if role_name is not None:
+        query = query.join(Role, UserAssignment.role_id == Role.id).filter(
+            Role.name == role_name
+        )
+    if class_id is not None:
+        query = query.filter(UserAssignment.class_id == class_id)
+    return [int(row[0]) for row in query.all()]
 
 
 def assignment_ids_for_boys(
@@ -502,6 +575,82 @@ def assignment_ids_for_boys(
     if class_id is not None:
         query = query.filter(UserAssignment.class_id == class_id)
     return [int(row[0]) for row in query.all()]
+
+
+def assignment_ids_for_teachers(
+    db: Session,
+    teacher_ids: Iterable[int],
+    class_id: int | None = None,
+    role_name: str | None = "TEACHER",
+) -> list[int]:
+    """Assignments that belong to these servants (through the phone mapping)."""
+    person_ids = list(person_ids_for_teachers(db, teacher_ids).values())
+    if not person_ids:
+        return []
+    query = (
+        db.query(UserAssignment.id)
+        .join(Role, UserAssignment.role_id == Role.id)
+        .filter(UserAssignment.person_id.in_(person_ids))
+    )
+    if role_name is not None:
+        query = query.filter(Role.name == role_name)
+    if class_id is not None:
+        query = query.filter(UserAssignment.class_id == class_id)
+    return [int(row[0]) for row in query.all()]
+
+
+def annotate_follow_ups(db: Session, rows: Iterable[FollowUp]) -> list[FollowUp]:
+    """Attach the legacy ``boy_id`` / ``teacher_id`` values to follow-up rows.
+
+    A follow-up now names both people through their assignment, but the
+    dashboards and reports were written around ``follow_ups.boy_id`` /
+    ``follow_ups.teacher_id``. This helper resolves each row once in bulk and
+    sets the derived attributes in memory, so those readers keep working
+    without a join in every query. The values are *derived*, never stored.
+    """
+    loaded = list(rows)
+    if not loaded:
+        return loaded
+
+    assignment_ids = {
+        int(value)
+        for row in loaded
+        for value in (row.boy_assignment_id, row.teacher_assignment_id)
+        if value is not None
+    }
+    assignments: dict[int, UserAssignment] = {}
+    if assignment_ids:
+        assignments = {
+            assignment.id: assignment
+            for assignment in db.query(UserAssignment)
+            .filter(UserAssignment.id.in_(assignment_ids))
+            .all()
+        }
+
+    person_ids = {assignment.person_id for assignment in assignments.values()}
+    boy_ids = boy_ids_for_persons(db, person_ids)
+    teacher_ids = teacher_ids_for_persons(db, person_ids)
+
+    for row in loaded:
+        boy_assignment = assignments.get(row.boy_assignment_id)
+        teacher_assignment = assignments.get(row.teacher_assignment_id)
+        row.boy_person_id = (
+            boy_assignment.person_id if boy_assignment is not None else None
+        )
+        row.teacher_person_id = (
+            teacher_assignment.person_id if teacher_assignment is not None else None
+        )
+        row.boy_id = (
+            boy_ids.get(row.boy_person_id)
+            if row.boy_person_id is not None
+            else None
+        )
+        row.teacher_id = (
+            teacher_ids.get(row.teacher_person_id)
+            if row.teacher_person_id is not None
+            else None
+        )
+    return loaded
 
 
 def scope_teachers(db: Session, query: Query, user: User) -> Query:
@@ -583,7 +732,10 @@ def scope_follow_ups(db: Session, query: Query, user: User) -> Query:
     """Follow-up rows this login may see.
 
     A boy sees the calls made about him, a servant only the ones he wrote,
-    an amin every row of his classes.
+    an amin every row of his classes. Both people are resolved through their
+    ``user_assignments`` row: the boy's login sees rows whose ``BOY``
+    assignment points at his person, and a servant sees rows whose ``TEACHER``
+    assignment does.
     """
     church_ids = my_church_ids(user)
     if user.role == RoleEnum.SUPER_ADMIN and church_ids is None:
@@ -592,9 +744,21 @@ def scope_follow_ups(db: Session, query: Query, user: User) -> Query:
     if user.role == RoleEnum.SUPER_ADMIN:
         return query
     if user.role == RoleEnum.TEACHER:
-        return query.filter(FollowUp.teacher_id == user.teacher_id)
+        person_id = person_id_for_user(db, user)
+        assignment_ids = assignment_ids_for_person(
+            db, person_id, role_name="TEACHER"
+        )
+        if not assignment_ids:
+            return query.filter(FollowUp.id < 0)
+        return query.filter(FollowUp.teacher_assignment_id.in_(assignment_ids))
     if user.role == RoleEnum.USER:
-        return query.filter(FollowUp.boy_id == user.boy_id)
+        person_id = person_id_for_user(db, user)
+        assignment_ids = assignment_ids_for_person(
+            db, person_id, role_name="BOY"
+        )
+        if not assignment_ids:
+            return query.filter(FollowUp.id < 0)
+        return query.filter(FollowUp.boy_assignment_id.in_(assignment_ids))
     return query.filter(FollowUp.class_id.in_(my_class_ids(db, user) or []))
 
 
