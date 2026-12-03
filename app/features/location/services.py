@@ -18,7 +18,13 @@ from fastapi import HTTPException, status
 from sqlalchemy.orm import Query
 
 from app.core.data.base import BaseService
-from app.core.data.common import commit, ensure_boy_access, get_or_404
+from app.core.data.common import (
+    assignment_ids_for_boys,
+    assignment_ids_for_teachers,
+    commit,
+    ensure_boy_access,
+    get_or_404,
+)
 from app.features.boy.models.boy import Boy
 from app.models.enums import RoleEnum
 from app.features.follow_up.models.follow_up import FollowUp
@@ -81,9 +87,44 @@ class BoyLocationService(BaseService):
                         "be logged. Save the location first, then assign a servant."
                     ),
                 )
+            visitor_ids: list[int] = []
+            for role_name in ("TEACHER", "ADMIN", "GENERAL_ADMIN"):
+                visitor_ids.extend(
+                    assignment_ids_for_teachers(
+                        self.db,
+                        [teacher_id],
+                        boy.class_id,
+                        role_name=role_name,
+                    )
+                )
+            if not visitor_ids:
+                # A stage amin's assignment is class-less, but he can still
+                # record the visit for a boy in one of his classes.
+                for role_name in ("TEACHER", "ADMIN", "GENERAL_ADMIN"):
+                    visitor_ids.extend(
+                        assignment_ids_for_teachers(
+                            self.db,
+                            [teacher_id],
+                            None,
+                            role_name=role_name,
+                        )
+                    )
+            boy_assignment_ids = assignment_ids_for_boys(
+                self.db, [boy.id], boy.class_id
+            )
+            if not boy_assignment_ids:
+                boy_assignment_ids = assignment_ids_for_boys(self.db, [boy.id])
+            if not visitor_ids or not boy_assignment_ids:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        "The servant or the boy has no assignment yet, so a "
+                        "follow-up cannot be logged."
+                    ),
+                )
             follow_up = FollowUp(
-                teacher_id=teacher_id,
-                boy_id=boy.id,
+                teacher_assignment_id=visitor_ids[0],
+                boy_assignment_id=boy_assignment_ids[0],
                 church_id=self.church_for(class_id=boy.class_id, person=boy),
                 class_id=boy.class_id,  # historical snapshot, as everywhere else
                 action_date=date.today(),

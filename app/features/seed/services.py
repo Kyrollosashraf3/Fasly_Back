@@ -65,6 +65,11 @@ class SeedService(BaseService):
             boy_role = Role(name="BOY")
             self.db.add(boy_role)
             self.db.flush()
+        teacher_role = self.db.query(Role).filter(Role.name == "TEACHER").first()
+        if teacher_role is None:
+            teacher_role = Role(name="TEACHER")
+            self.db.add(teacher_role)
+            self.db.flush()
         counts = {
             "churches": 0,
             "classes": 0,
@@ -175,6 +180,7 @@ class SeedService(BaseService):
 
                 teachers = []
                 teacher_users = []
+                teacher_assignments: dict[int, int] = {}
                 for servant_index in range(2):
                     teacher_phone = (
                         f"0109{church_index + 1}{class_index + 1}"
@@ -206,6 +212,52 @@ class SeedService(BaseService):
                         self.db.add(teacher)
                         self.db.flush()
                         counts["teachers"] += 1
+
+                    teacher_person = (
+                        self.db.query(Person)
+                        .filter(
+                            Person.phone == teacher_phone,
+                            Person.church_id == church.id,
+                        )
+                        .first()
+                    )
+                    if teacher_person is None:
+                        teacher_person = Person(
+                            church_id=church.id,
+                            full_name=teacher.teacher_name,
+                            phone=teacher_phone,
+                            zone=teacher.zone,
+                            address=teacher.address,
+                            latitude=teacher.latitude,
+                            longitude=teacher.longitude,
+                        )
+                        self.db.add(teacher_person)
+                        self.db.flush()
+                        counts["persons"] += 1
+
+                    teacher_assignment = (
+                        self.db.query(UserAssignment)
+                        .filter(
+                            UserAssignment.person_id == teacher_person.id,
+                            UserAssignment.role_id == teacher_role.id,
+                            UserAssignment.church_id == church.id,
+                            UserAssignment.class_id == class_record.id,
+                        )
+                        .first()
+                    )
+                    if teacher_assignment is None:
+                        teacher_assignment = UserAssignment(
+                            church_id=church.id,
+                            person_id=teacher_person.id,
+                            role_id=teacher_role.id,
+                            class_id=class_record.id,
+                            is_active=True,
+                        )
+                        self.db.add(teacher_assignment)
+                        self.db.flush()
+                        counts["assignments"] += 1
+                    teacher_assignments[teacher.id] = teacher_assignment.id
+
                     teacher_user = (
                         self.db.query(User).filter(User.phone == teacher_phone).first()
                     )
@@ -216,14 +268,18 @@ class SeedService(BaseService):
                             role=RoleEnum.TEACHER,
                             church_id=church.id,
                             teacher_id=teacher.id,
+                            person_id=teacher_person.id,
                         )
                         self.db.add(teacher_user)
                         self.db.flush()
                         counts["users"] += 1
+                    elif teacher_user.person_id is None:
+                        teacher_user.person_id = teacher_person.id
                     teachers.append(teacher)
                     teacher_users.append(teacher_user)
 
                 demo_boys = []
+                boy_assignments: dict[int, int] = {}
                 for boy_index, boy_name in enumerate(BOY_NAMES[class_name]):
                     group_index = boy_index // 10
                     boy = (
@@ -302,6 +358,7 @@ class SeedService(BaseService):
                         self.db.add(assignment)
                         self.db.flush()
                         counts["assignments"] += 1
+                    boy_assignments[boy.id] = assignment.id
 
                     groups = self.db.query(Group).filter(Group.boy_id == boy.id).all()
                     if len(groups) != 1 or groups[0].teacher_id != teachers[group_index].id:
@@ -353,26 +410,35 @@ class SeedService(BaseService):
                             counts["attendance"] += 1
 
                     followup_date = today - timedelta(days=7 - boy_index)
-                    followup = (
-                        self.db.query(FollowUp)
-                        .filter(
-                            FollowUp.boy_id == boy.id,
-                            FollowUp.action_date == followup_date,
-                        )
-                        .first()
+                    boy_assignment_id = boy_assignments.get(boy.id)
+                    visitor_assignment_id = teacher_assignments.get(
+                        teachers[group_index].id
                     )
-                    if followup is None:
-                        self.db.add(FollowUp(
-                            church_id=church.id,
-                            class_id=class_record.id,
-                            teacher_id=teachers[group_index].id,
-                            boy_id=boy.id,
-                            action_date=followup_date,
-                            status=FollowEnum.VISIT if boy_index != 1 else FollowEnum.CALL,
-                            note="افتقاد تجريبي",
-                            recorded_by=teacher_users[group_index].id,
-                        ))
-                        counts["followups"] += 1
+                    if boy_assignment_id and visitor_assignment_id:
+                        followup = (
+                            self.db.query(FollowUp)
+                            .filter(
+                                FollowUp.boy_assignment_id == boy_assignment_id,
+                                FollowUp.action_date == followup_date,
+                            )
+                            .first()
+                        )
+                        if followup is None:
+                            self.db.add(FollowUp(
+                                church_id=church.id,
+                                class_id=class_record.id,
+                                teacher_assignment_id=visitor_assignment_id,
+                                boy_assignment_id=boy_assignment_id,
+                                action_date=followup_date,
+                                status=(
+                                    FollowEnum.VISIT
+                                    if boy_index != 1
+                                    else FollowEnum.CALL
+                                ),
+                                note="افتقاد تجريبي",
+                                recorded_by=teacher_users[group_index].id,
+                            ))
+                            counts["followups"] += 1
 
                 trip = (
                     self.db.query(Trip)
@@ -454,9 +520,15 @@ class SeedService(BaseService):
                     counts["tasks"] += 1
 
                 for boy_index, boy in enumerate(boys):
+                    boy_assignment_id = boy_assignments.get(boy.id)
+                    if boy_assignment_id is None:
+                        continue
                     task_value = (
                         self.db.query(TaskValue)
-                        .filter(TaskValue.task_id == task.id, TaskValue.boy_id == boy.id)
+                        .filter(
+                            TaskValue.task_id == task.id,
+                            TaskValue.boy_assignment_id == boy_assignment_id,
+                        )
                         .first()
                     )
                     if task_value is None:
@@ -464,7 +536,7 @@ class SeedService(BaseService):
                             church_id=church.id,
                             class_id=class_record.id,
                             task_id=task.id,
-                            boy_id=boy.id,
+                            boy_assignment_id=boy_assignment_id,
                             action_date=today,
                             received=True,
                             created_by=teachers[boy_index // 10].id,

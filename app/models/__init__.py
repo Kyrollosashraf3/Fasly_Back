@@ -23,7 +23,6 @@ _MODEL_MODULES = {
     "TaskValue": "app.features.task_value.models.task_value",
     "Teacher": "app.features.teacher.models.teacher",
     "TeacherCheck": "app.features.teacher_check.models.teacher_check",
-    "TeacherFollowUp": "app.features.teacher_follow_up.models.teacher_follow_up",
     "Trip": "app.features.trip.models.trip",
     "TripAttendance": "app.features.trip_attendance.models.trip_attendance",
     "User": "app.features.user.models.user",

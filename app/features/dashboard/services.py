@@ -19,6 +19,8 @@ from fastapi import HTTPException
 from app.config.logger import get_logger
 from app.core.data.base import BaseService
 from app.core.data.common import (
+    annotate_follow_ups,
+    assignment_ids_for_boys,
     boy_ids_for_persons,
     ensure_boy_access,
     ensure_my_church,
@@ -326,7 +328,7 @@ class DashboardService(BaseService):
             query = scope_follow_ups(self.db, self.db.query(FollowUp), self.user)
         except HTTPException:
             return []
-        return query.all()
+        return annotate_follow_ups(self.db, query.all())
 
     # ---------------- main summary ----------------
     def summary(
@@ -600,7 +602,9 @@ class DashboardService(BaseService):
         prepare = sum(1 for c in filled if c.prepare)
         meeting = sum(1 for c in filled if c.teachers_meeting)
 
-        logged = [f for f in follow_ups if inside(f.action_date)]
+        logged = [
+            f for f in follow_ups if inside(f.action_date) and f.boy_id is not None
+        ]
         reached = {f.boy_id for f in logged}
         followed = sum(1 for b in boys if b.id in reached)
 
@@ -656,7 +660,11 @@ class DashboardService(BaseService):
             "prepare": _pct(ticks["prepare"], weeks),
             "teachers_meeting": _pct(ticks["teachers_meeting"], weeks),
             "follow": _pct(ticks["follow"], weeks),
-            "follow_ups": sum(1 for f in follow_ups if inside(f.action_date)),
+            "follow_ups": sum(
+                1
+                for f in follow_ups
+                if inside(f.action_date) and f.boy_id is not None
+            ),
         }
 
     def _amin_scorecard(
@@ -683,7 +691,9 @@ class DashboardService(BaseService):
         season_follow = [
             f
             for f in follow_ups
-            if f.action_date is not None and season_from <= f.action_date <= today
+            if f.action_date is not None
+            and season_from <= f.action_date <= today
+            and f.boy_id is not None
         ]
         reached = {f.boy_id for f in season_follow}
         followed_boys = sum(1 for b in boys if b.id in reached)
@@ -787,10 +797,16 @@ class DashboardService(BaseService):
             if attend.user_assignment is not None
             and attend.user_assignment.person_id in boy_by_person
         }
-        recited_boy_ids = {
-            row.boy_id
-            for row in self.db.query(TaskValue).filter(TaskValue.task_id == task_id).all()
+        recited_person_ids = {
+            int(row[0])
+            for row in self.db.query(UserAssignment.person_id)
+            .join(TaskValue, TaskValue.boy_assignment_id == UserAssignment.id)
+            .filter(TaskValue.task_id == task_id)
+            .all()
         }
+        recited_boy_ids = set(
+            boy_ids_for_persons(self.db, recited_person_ids).values()
+        )
 
         rows = []
         for boy in boys:
@@ -869,7 +885,10 @@ class DashboardService(BaseService):
         ]
         by_person: dict = {}
         for f in recent:
-            by_person.setdefault(getattr(f, person_fk), []).append(f)
+            key = getattr(f, person_fk)
+            if key is None:
+                continue
+            by_person.setdefault(key, []).append(f)
 
         done = self._empty_groups(classes)
         todo = self._empty_groups(classes)
@@ -1474,12 +1493,28 @@ class DashboardService(BaseService):
         boy's own history - and ``teacher_name`` says who wrote each line. A boy
         login gets the date and the kind, never which servant came to his house.
         """
+        assignment_ids = assignment_ids_for_boys(self.db, [boy_id])
+        if not assignment_ids:
+            return []
         recs = (
-            self.db.query(FollowUp, Teacher.teacher_name)
-            .join(Teacher, Teacher.id == FollowUp.teacher_id)
-            .filter(FollowUp.boy_id == boy_id)
+            self.db.query(FollowUp)
+            .filter(FollowUp.boy_assignment_id.in_(assignment_ids))
             .order_by(FollowUp.action_date.desc(), FollowUp.id.desc())
             .all()
+        )
+        annotate_follow_ups(self.db, recs)
+        teacher_ids = {
+            record.teacher_id for record in recs if record.teacher_id is not None
+        }
+        names = (
+            {
+                teacher_id: name
+                for teacher_id, name in self.db.query(
+                    Teacher.id, Teacher.teacher_name
+                ).filter(Teacher.id.in_(teacher_ids))
+            }
+            if teacher_ids
+            else {}
         )
         tell_who = self.user.role != RoleEnum.USER
         return [
@@ -1487,9 +1522,9 @@ class DashboardService(BaseService):
                 "id": r.id,
                 "action_date": _iso(r.action_date),
                 "teacher_id": r.teacher_id,
-                "teacher_name": name if tell_who else None,
+                "teacher_name": names.get(r.teacher_id) if tell_who else None,
                 "status": r.status.value,
                 "note": r.note,
             }
-            for r, name in recs
+            for r in recs
         ]

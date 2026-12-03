@@ -45,7 +45,6 @@ TENANT_TABLES = (
     "general_admin_classes",
     "attends",
     "follow_ups",
-    "teacher_follow_ups",
     "teacher_checks",
     "tasks",
     "task_values",
@@ -408,9 +407,6 @@ def create_tables() -> None:
     from app.features.task_value.models.task_value import TaskValue  # noqa: F401
     from app.features.teacher.models.teacher import Teacher  # noqa: F401
     from app.features.teacher_check.models.teacher_check import TeacherCheck  # noqa: F401
-    from app.features.teacher_follow_up.models.teacher_follow_up import (
-        TeacherFollowUp,  # noqa: F401
-    )
     from app.features.trip.models.trip import Trip  # noqa: F401
     from app.features.trip_attendance.models.trip_attendance import (
         TripAttendance,  # noqa: F401

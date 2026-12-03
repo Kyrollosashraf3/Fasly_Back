@@ -66,12 +66,12 @@ class UserAssignment(Base):
     role = relationship("Role")
     class_ = relationship("SchoolClass")
     attends = relationship("Attend", back_populates="user_assignment")
-    boy_follow_ups = relationship(
+    subject_follow_ups = relationship(
         "FollowUp",
         foreign_keys="FollowUp.boy_assignment_id",
         back_populates="boy_assignment",
     )
-    teacher_follow_ups = relationship(
+    visitor_follow_ups = relationship(
         "FollowUp",
         foreign_keys="FollowUp.teacher_assignment_id",
         back_populates="teacher_assignment",

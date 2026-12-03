@@ -24,7 +24,6 @@ from app.features.team.routes.team_teacher import router as team_teachers_router
 from app.features.task_value.routes import router as task_values_router
 from app.features.task.routes import router as tasks_router
 from app.features.teacher_check.routes import router as teacher_checks_router
-from app.features.teacher_follow_up.routes import router as teacher_follow_ups_router
 from app.features.teacher.routes import router as teachers_router
 from app.features.trip_attendance.routes import router as trip_attendance_router
 from app.features.trip.routes import router as trips_router
@@ -51,7 +50,6 @@ __all__ = [
     "persons_router",
     "roles_router",
     "teacher_checks_router",
-    "teacher_follow_ups_router",
     "trips_router",
     "trip_attendance_router",
     "tasks_router",

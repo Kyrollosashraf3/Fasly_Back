@@ -29,8 +29,8 @@ class FollowUp(Base):
     * ``boy_assignment_id`` - the assignment of the person who *was* followed
       up. For a boy's visit that is the boy's ``BOY`` assignment; when a
       servant (or a class amin) is the one being followed up, it is that
-      servant's ``TEACHER`` assignment. This table absorbs the old
-      ``teacher_follow_ups`` feature, so the field name is kept for history.
+      servant's ``TEACHER`` assignment. This table absorbs the old separate
+      servant-follow-up table, so the inherited field name is kept for history.
 
     ``class_id`` is a *historical snapshot* taken on ``action_date`` - it is
     never updated when boys are promoted. It is NULL when the person being
@@ -116,12 +116,12 @@ class FollowUp(Base):
     teacher_assignment = relationship(
         "UserAssignment",
         foreign_keys=[teacher_assignment_id],
-        back_populates="teacher_follow_ups",
+        back_populates="visitor_follow_ups",
     )
     boy_assignment = relationship(
         "UserAssignment",
         foreign_keys=[boy_assignment_id],
-        back_populates="boy_follow_ups",
+        back_populates="subject_follow_ups",
     )
     class_ = relationship("SchoolClass", back_populates="follow_ups")
     recorder = relationship("User", back_populates="follow_ups")

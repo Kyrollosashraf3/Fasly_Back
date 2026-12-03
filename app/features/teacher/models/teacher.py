@@ -95,9 +95,6 @@ class Teacher(Base):
     servant_trip_subscriptions = relationship(
         "ServantTripSubscription", back_populates="teacher"
     )
-    teacher_follow_ups = relationship(
-        "TeacherFollowUp", back_populates="teacher"
-    )
     teacher_checks = relationship("TeacherCheck", back_populates="teacher")
     task_values = relationship("TaskValue", back_populates="teacher")
     team_assignments = relationship(

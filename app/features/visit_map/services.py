@@ -18,6 +18,9 @@ from app.core.data.base import BaseService
 from app.core.data.common import (
     MANAGERS,
     STAFF,
+    annotate_follow_ups,
+    assignment_ids_for_boys,
+    assignment_ids_for_teachers,
     ensure_teacher_access,
     get_or_404,
     my_class_ids,
@@ -32,7 +35,6 @@ from app.models.enums import FollowEnum, RoleEnum
 from app.features.follow_up.models.follow_up import FollowUp
 from app.features.group.models.group import Group
 from app.features.teacher.models.teacher import Teacher
-from app.features.teacher_follow_up.models.teacher_follow_up import TeacherFollowUp
 from app.features.location.schemas.location import (
     FOLLOW_UP_STATUS_OPTIONS,
     FollowUpPrefill,
@@ -99,7 +101,7 @@ class VisitMapService(BaseService):
                 .order_by(Teacher.teacher_name)
                 .all()
             )
-            stats, visited_today = self._teacher_follow_up_stats(
+            stats, visited_today = self._servant_follow_up_stats(
                 [teacher.id for teacher in people]
             )
             houses = [
@@ -264,21 +266,29 @@ class VisitMapService(BaseService):
     def _follow_up_stats(self, ids: list[int]) -> tuple[dict[int, dict], int]:
         if not ids:
             return {}, 0
+        assignment_ids = assignment_ids_for_boys(self.db, ids)
+        if not assignment_ids:
+            return {}, 0
         rows = (
-            self.db.query(FollowUp.boy_id, FollowUp.action_date, FollowUp.status)
-            .filter(FollowUp.boy_id.in_(ids))
+            self.db.query(FollowUp)
+            .filter(FollowUp.boy_assignment_id.in_(assignment_ids))
             .order_by(FollowUp.action_date.desc(), FollowUp.id.desc())
             .all()
         )
+        annotate_follow_ups(self.db, rows)
         stats: dict[int, dict] = {}
         visited_today = 0
         today = date.today()
-        for boy_id, action_date, status in rows:
-            item = stats.setdefault(boy_id, {"date": None, "status": None, "count": 0})
+        for row in rows:
+            if row.boy_id is None:
+                continue
+            item = stats.setdefault(
+                row.boy_id, {"date": None, "status": None, "count": 0}
+            )
             if item["date"] is None:
-                item["date"], item["status"] = action_date, status
+                item["date"], item["status"] = row.action_date, row.status
             item["count"] += 1
-            if action_date == today and status == FollowEnum.VISIT:
+            if row.action_date == today and row.status == FollowEnum.VISIT:
                 visited_today += 1
         return stats, visited_today
 
@@ -353,32 +363,41 @@ class VisitMapService(BaseService):
             can_follow_up=True,
         )
 
-    def _teacher_follow_up_stats(self, ids: list[int]) -> tuple[dict[int, dict], int]:
+    def _servant_follow_up_stats(
+        self, ids: list[int]
+    ) -> tuple[dict[int, dict], int]:
+        """The merged ``follow_ups`` rows whose subject is one of these servants."""
         if not ids:
             return {}, 0
+        assignment_ids: list[int] = []
+        for role_name in ("TEACHER", "ADMIN"):
+            assignment_ids.extend(
+                assignment_ids_for_teachers(
+                    self.db, ids, role_name=role_name
+                )
+            )
+        if not assignment_ids:
+            return {}, 0
         rows = (
-            self.db.query(
-                TeacherFollowUp.teacher_id,
-                TeacherFollowUp.action_date,
-                TeacherFollowUp.status,
-            )
-            .filter(TeacherFollowUp.teacher_id.in_(ids))
-            .order_by(
-                TeacherFollowUp.action_date.desc(), TeacherFollowUp.id.desc()
-            )
+            self.db.query(FollowUp)
+            .filter(FollowUp.boy_assignment_id.in_(assignment_ids))
+            .order_by(FollowUp.action_date.desc(), FollowUp.id.desc())
             .all()
         )
+        annotate_follow_ups(self.db, rows)
         stats: dict[int, dict] = {}
         visited_today = 0
         today = date.today()
-        for teacher_id, action_date, status in rows:
+        for row in rows:
+            if row.subject_teacher_id is None:
+                continue
             item = stats.setdefault(
-                teacher_id, {"date": None, "status": None, "count": 0}
+                row.subject_teacher_id, {"date": None, "status": None, "count": 0}
             )
             if item["date"] is None:
-                item["date"], item["status"] = action_date, status
+                item["date"], item["status"] = row.action_date, row.status
             item["count"] += 1
-            if action_date == today and status == FollowEnum.VISIT:
+            if row.action_date == today and row.status == FollowEnum.VISIT:
                 visited_today += 1
         return stats, visited_today
 

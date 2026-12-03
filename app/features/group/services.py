@@ -11,6 +11,8 @@ from sqlalchemy import and_, case, func, or_
 
 from app.core.data.base import BaseService
 from app.core.data.common import (
+    annotate_follow_ups,
+    assignment_ids_for_boys,
     commit,
     ensure_boy_access,
     ensure_manager,
@@ -359,14 +361,20 @@ def _last_followups(db, boy_ids: list[int]) -> dict[int, dict]:
     """The most recent follow-up per boy, newest row first."""
     if not boy_ids:
         return {}
+    assignment_ids = assignment_ids_for_boys(db, boy_ids)
+    if not assignment_ids:
+        return {}
     rows = (
         db.query(FollowUp)
-        .filter(FollowUp.boy_id.in_(boy_ids))
+        .filter(FollowUp.boy_assignment_id.in_(assignment_ids))
         .order_by(FollowUp.action_date.desc(), FollowUp.id.desc())
         .all()
     )
+    annotate_follow_ups(db, rows)
     lasts: dict[int, dict] = {}
     for row in rows:
+        if row.boy_id is None:
+            continue
         lasts.setdefault(
             row.boy_id,
             {"action_date": row.action_date, "status": row.status.value},

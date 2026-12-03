@@ -4,12 +4,23 @@ from __future__ import annotations
 from datetime import date
 
 from fastapi import HTTPException, status
-from sqlalchemy.orm import Query, joinedload
+from sqlalchemy.orm import Query, Session, joinedload
 
 from app.core.data.base import BaseService
-from app.core.data.common import apply_update, commit, deny, ensure_boy_access
-from app.features.boy.models.boy import Boy
+from app.core.data.common import (
+    apply_update,
+    assignment_ids_for_boys,
+    assignment_ids_for_person,
+    boy_ids_for_persons,
+    commit,
+    deny,
+    ensure_my_church,
+    ensure_my_class,
+    get_or_404,
+    person_id_for_user,
+)
 from app.models.enums import RoleEnum
+from app.features.role.models.role import Role
 from app.features.task.models.task import Task
 from app.features.task_value.models.task_value import TaskValue
 from app.features.task_value.schemas.task_value import (
@@ -17,10 +28,11 @@ from app.features.task_value.schemas.task_value import (
     TaskValueDuesBulk,
     TaskValueUpdate,
 )
+from app.features.user_assignment.models.user_assignment import UserAssignment
 
 
 class TaskValueService(BaseService):
-    """سطر واحد لكل تسميع: ``(task_id, boy_id)`` لا يتكرر.
+    """سطر واحد لكل تسميع: ``(task_id, boy_assignment_id)`` لا يتكرر.
 
     القراءة:
       - الولد (``user``): تسميعاته هو فقط.
@@ -39,8 +51,12 @@ class TaskValueService(BaseService):
         if self.user.role == RoleEnum.USER:
             from app.core.data.common import scope_church
 
+            person_id = person_id_for_user(self.db, self.user)
+            assignment_ids = assignment_ids_for_person(
+                self.db, person_id, role_name="BOY"
+            )
             return scope_church(q, TaskValue, self.user).filter(
-                TaskValue.boy_id == self.user.boy_id
+                TaskValue.boy_assignment_id.in_(assignment_ids or [-1])
             )
         return self.classes_query(TaskValue)
 
@@ -48,10 +64,29 @@ class TaskValueService(BaseService):
     def _with_names(query: Query) -> Query:
         """Eager-load everything the response names (boy, task, servant)."""
         return query.options(
-            joinedload(TaskValue.boy),
+            joinedload(TaskValue.boy_assignment).joinedload(UserAssignment.person),
             joinedload(TaskValue.task),
             joinedload(TaskValue.teacher),
         )
+
+    @staticmethod
+    def _annotate_boy_ids(db: Session, rows: list[TaskValue]) -> list[TaskValue]:
+        """Attach the legacy ``boy_id`` derived from the boy's assignment."""
+        loaded = list(rows)
+        person_ids = [
+            row.boy_assignment.person_id
+            for row in loaded
+            if row.boy_assignment is not None
+        ]
+        mapping = boy_ids_for_persons(db, person_ids)
+        for row in loaded:
+            person_id = (
+                row.boy_assignment.person_id
+                if row.boy_assignment is not None
+                else None
+            )
+            row.boy_id = mapping.get(person_id) if person_id is not None else None
+        return loaded
 
     def list(
         self,
@@ -73,7 +108,10 @@ class TaskValueService(BaseService):
             query = query.filter(TaskValue.class_id == class_id)
         if received is not None:
             query = query.filter(TaskValue.received == received)
-        return query.order_by(TaskValue.action_date.desc(), TaskValue.id.desc()).all()
+        rows = query.order_by(
+            TaskValue.action_date.desc(), TaskValue.id.desc()
+        ).all()
+        return self._annotate_boy_ids(self.db, rows)
 
     def get(self, value_id: int) -> TaskValue:
         record = (
@@ -84,7 +122,7 @@ class TaskValueService(BaseService):
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="التسميع غير موجود.",
             )
-        return record
+        return self._annotate_boy_ids(self.db, [record])[0]
 
     # ------------------------------------------------------------ write
     def create(self, data: TaskValueCreate) -> TaskValue:
@@ -98,45 +136,73 @@ class TaskValueService(BaseService):
             )
         self.ensure_class(task.class_id)
 
-        boy = self.db.get(Boy, data.boy_id)
-        if boy is None:
+        boy_assignment_id = data.boy_assignment_id
+        if boy_assignment_id is None:
+            if data.boy_id is None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="أرسل boy_assignment_id أو boy_id.",
+                )
+            boy_assignment_ids = assignment_ids_for_boys(self.db, [data.boy_id])
+            if not boy_assignment_ids:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="لا يوجد assignment لهذا الولد.",
+                )
+            boy_assignment_id = boy_assignment_ids[0]
+
+        boy_assignment = get_or_404(
+            self.db, UserAssignment, boy_assignment_id, "Boy assignment"
+        )
+        role = self.db.get(Role, boy_assignment.role_id)
+        if role is None or role.name != "BOY":
             raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="الولد غير موجود.",
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="That assignment is not a boy assignment.",
             )
-        ensure_boy_access(self.db, self.user, boy)
-        if boy.class_id != task.class_id:
+        if boy_assignment.class_id is None or boy_assignment.class_id != task.class_id:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="الولد ليس في فصل هذه المسابقة.",
             )
+        ensure_my_class(self.db, self.user, boy_assignment.class_id)
+        ensure_my_church(self.db, self.user, boy_assignment.church_id)
 
         duplicate = (
             self.db.query(TaskValue)
-            .filter(TaskValue.task_id == task.id, TaskValue.boy_id == boy.id)
+            .filter(
+                TaskValue.task_id == task.id,
+                TaskValue.boy_assignment_id == boy_assignment.id,
+            )
             .first()
         )
         if duplicate is not None:
+            boy_name = (
+                boy_assignment.person.full_name if boy_assignment.person else "الولد"
+            )
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=(
-                    f"{boy.boy_name} سمّع «{task.task_name}» من قبل "
+                    f"{boy_name} سمّع «{task.task_name}» من قبل "
                     f"في {duplicate.action_date:%d/%m/%Y}. "
                     "كل مسابقة لها تسجيلها لوحدها."
                 ),
             )
 
         record = TaskValue(
-            church_id=self.church_for(class_id=boy.class_id, person=boy),
-            class_id=boy.class_id,  # snapshot taken now
+            church_id=self.church_for(class_id=boy_assignment.class_id),
+            class_id=boy_assignment.class_id,  # snapshot taken now
             task_id=task.id,
-            boy_id=boy.id,
+            boy_assignment_id=boy_assignment.id,
             action_date=data.action_date or date.today(),
             received=bool(data.received),
             created_by=self.user.teacher_id,
         )
         self.db.add(record)
-        commit(self.db, f"TaskValue create task={task.id} boy={boy.id}")
+        commit(
+            self.db,
+            f"TaskValue create task={task.id} boy_assignment={boy_assignment.id}",
+        )
         return self.get(record.id)
 
     def update(self, value_id: int, data: TaskValueUpdate) -> TaskValue:

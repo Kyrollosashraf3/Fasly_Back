@@ -9,7 +9,10 @@ class TaskValueCreate(BaseModel):
     """تسجيل تسميع ولد لمسابقة: مين سمّعله بيتسجل من الحساب نفسه."""
 
     task_id: int = Field(..., description="معرف المسابقة")
-    boy_id: int = Field(..., description="معرف الولد")
+    boy_assignment_id: int | None = Field(None, description="معرف assignment الولد")
+    boy_id: int | None = Field(
+        None, description="معرف الولد (للتوافق مع الشاشات القديمة)"
+    )
     action_date: DateType | None = Field(
         None, description="تاريخ التسميع - إذا لم يُرسل يعتمد تاريخ اليوم"
     )
@@ -44,7 +47,10 @@ class TaskValueResponse(ORMResponse):
     task_id: int
     task_name: str | None = None
     task_value: int
-    boy_id: int
+    boy_assignment_id: int
+    # Derived from the assignment so the existing screen can keep grouping by
+    # the boy id it always sent.
+    boy_id: int | None = None
     boy_name: str | None = None
     action_date: DateType
     received: bool

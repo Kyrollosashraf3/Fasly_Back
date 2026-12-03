@@ -650,6 +650,14 @@ def annotate_follow_ups(db: Session, rows: Iterable[FollowUp]) -> list[FollowUp]
             if row.teacher_person_id is not None
             else None
         )
+        # The followed-up person may itself be a servant (the merged
+        # servant-follow-up case). ``boy_id`` stays NULL then; this extra
+        # value names the servant the row is about.
+        row.subject_teacher_id = (
+            teacher_ids.get(row.boy_person_id)
+            if row.boy_person_id is not None
+            else None
+        )
     return loaded
 
 
@@ -762,7 +770,7 @@ def scope_follow_ups(db: Session, query: Query, user: User) -> Query:
     class_ids = my_class_ids(db, user) or []
     if user.role == RoleEnum.ABONA:
         # The church-wide amin also sees servant follow-ups whose subject has no
-        # class (teacher_follow_ups used to allow that).
+        # class (the old servant-follow-up table used to allow that).
         return query.filter(
             or_(FollowUp.class_id.in_(class_ids), FollowUp.class_id.is_(None))
         )

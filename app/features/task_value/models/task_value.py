@@ -20,8 +20,10 @@ TABLE = "task_values"
 class TaskValue(Base):
     """تسميع ولد واحد لمسابقة واحدة: مين سمّعله، وإمتى، وهل استلم الطايو.
 
-    ``(task_id, boy_id)`` هو هوية السجل - المسابقة تُسمع مرة واحدة، فالتسميع
-    التاني لنفس الولد مرفوض.
+    ``(task_id, boy_assignment_id)`` هو هوية السجل - المسابقة تُسمع مرة واحدة،
+    فالتسميع التاني لنفس الولد مرفوض.
+
+    ``boy_assignment_id`` هو الـ ``BOY`` assignment بتاع الولد وقت التسجيل.
 
     ``class_id`` لقطة من فصل الولد لحظة التسجيل، حتى تبقى المستحقات صحيحة
     تاريخيًا بعد نقل الأولاد بين الفصول.
@@ -33,8 +35,14 @@ class TaskValue(Base):
 
     __tablename__ = TABLE
     __table_args__ = (
-        UniqueConstraint("task_id", "boy_id", name="uq_task_values_task_id_boy_id"),
+        UniqueConstraint(
+            "task_id",
+            "boy_assignment_id",
+            name="uq_task_values_task_id_boy_assignment_id",
+        ),
         Index("ix_task_values_task_id_received", "task_id", "received"),
+        # Same name as the index in the data migration.
+        Index("ix_task_values_boy_assignment", "boy_assignment_id"),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -56,11 +64,14 @@ class TaskValue(Base):
         nullable=False,
         index=True,
     )
-    boy_id = Column(
+    boy_assignment_id = Column(
         Integer,
-        ForeignKey("boys.id", ondelete="RESTRICT"),
+        ForeignKey(
+            "user_assignments.id",
+            name="fk_task_values_boy_assignment",
+            ondelete="RESTRICT",
+        ),
         nullable=False,
-        index=True,
     )
     action_date = Column(Date, nullable=False, index=True)
     received = Column(Boolean, nullable=False, default=False, index=True)
@@ -76,13 +87,17 @@ class TaskValue(Base):
     church = relationship("Church")
     class_ = relationship("SchoolClass", back_populates="task_values")
     task = relationship("Task", back_populates="task_values")
-    boy = relationship("Boy", back_populates="task_values")
+    boy_assignment = relationship(
+        "UserAssignment",
+        foreign_keys=[boy_assignment_id],
+    )
     teacher = relationship("Teacher", back_populates="task_values")
 
     # Display helpers - the response shapes read these without extra joins.
     @property
     def boy_name(self) -> str | None:
-        return self.boy.boy_name if self.boy else None
+        person = self.boy_assignment.person if self.boy_assignment else None
+        return person.full_name if person else None
 
     @property
     def task_name(self) -> str | None:
@@ -101,5 +116,5 @@ class TaskValue(Base):
     def __repr__(self) -> str:
         return (
             f"<TaskValue id={self.id} task_id={self.task_id} "
-            f"boy_id={self.boy_id} received={self.received}>"
+            f"boy_assignment_id={self.boy_assignment_id} received={self.received}>"
         )
