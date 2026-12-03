@@ -6,6 +6,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     Text,
@@ -20,17 +21,27 @@ TABLE = "teacher_checks"
 
 
 class TeacherCheck(Base):
-    """Weekly check the amin runs over a servant assignment in his class.
-
-    ``class_id`` is a *historical snapshot* of the servant's class on ``date``.
-
-    Every FK here is RESTRICT: this row outlives the servant, the class and
-    the account that recorded it.
-    """
+    """Weekly review of a servant assignment inside a class."""
 
     __tablename__ = TABLE
     __table_args__ = (
-        UniqueConstraint("teacher_id", "date", name="uq_teacher_checks_teacher_id_date"),
+        ForeignKeyConstraint(
+            ["teacher_assignment_id", "church_id"],
+            ["user_assigns.id", "user_assigns.church_id"],
+            name="fk_teacher_checks_assignment_church",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["class_id", "church_id"],
+            ["classes.id", "classes.church_id"],
+            name="fk_teacher_checks_class_church",
+            ondelete="RESTRICT",
+        ),
+        UniqueConstraint(
+            "teacher_assignment_id",
+            "date",
+            name="uq_teacher_checks_teacher_assignment_date",
+        ),
         Index("ix_teacher_checks_class_id_date", "class_id", "date"),
         Index("ix_teacher_checks_assignment", "teacher_assignment_id"),
     )
@@ -42,27 +53,8 @@ class TeacherCheck(Base):
         nullable=False,
         index=True,
     )
-    teacher_id = Column(
-        Integer,
-        ForeignKey("teachers.id", ondelete="RESTRICT"),
-        nullable=False,
-        index=True,
-    )
-    teacher_assignment_id = Column(
-        Integer,
-        ForeignKey(
-            "user_assigns.id",
-            name="fk_teacher_checks_assignment",
-            ondelete="RESTRICT",
-        ),
-        nullable=True,
-    )
-    class_id = Column(
-        Integer,
-        ForeignKey("classes.id", ondelete="RESTRICT"),
-        nullable=False,
-        index=True,
-    )
+    teacher_assignment_id = Column(Integer, nullable=False)
+    class_id = Column(Integer, nullable=False, index=True)
     date = Column(Date, nullable=False, default=date.today, index=True)
 
     attend = Column(Boolean, nullable=False, default=False)
@@ -84,17 +76,29 @@ class TeacherCheck(Base):
         server_default=func.now(),
     )
 
-    # Relationships
     church = relationship("Church")
-    teacher = relationship("Teacher", back_populates="teacher_checks")
     teacher_assignment = relationship(
-        "UserAssignment", foreign_keys=[teacher_assignment_id]
+        "UserAssignment",
+        foreign_keys=[teacher_assignment_id],
+        primaryjoin="TeacherCheck.teacher_assignment_id == UserAssignment.id",
+        back_populates="teacher_checks",
     )
-    class_ = relationship("SchoolClass", back_populates="teacher_checks")
+    class_ = relationship(
+        "SchoolClass",
+        back_populates="teacher_checks",
+        foreign_keys=[class_id],
+        primaryjoin="TeacherCheck.class_id == SchoolClass.id",
+    )
     recorder = relationship("User", back_populates="teacher_checks")
+
+    @property
+    def teacher_name(self) -> str | None:
+        if self.teacher_assignment is not None and self.teacher_assignment.person is not None:
+            return self.teacher_assignment.person.full_name
+        return None
 
     def __repr__(self) -> str:
         return (
-            f"<TeacherCheck id={self.id} teacher_id={self.teacher_id} "
+            f"<TeacherCheck id={self.id} teacher_assignment_id={self.teacher_assignment_id} "
             f"class_id={self.class_id} date={self.date} attend={self.attend}>"
         )

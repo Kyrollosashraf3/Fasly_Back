@@ -1,13 +1,11 @@
-"""Lazy exports for ORM models now housed in feature packages."""
+"""Lazy exports for ORM models housed in feature packages."""
 
 from importlib import import_module
 
 _MODEL_MODULES = {
     "Attend": "app.features.attendance.models.attend",
-    "Boy": "app.features.boy.models.boy",
     "Church": "app.features.church.models.church",
     "FollowUp": "app.features.follow_up.models.follow_up",
-    "GeneralAdminClass": "app.features.school_class.models.general_admin_class",
     "Group": "app.features.group.models.group",
     "NotificationInbox": "app.features.notification.models.notification_inbox",
     "NotificationLog": "app.features.notification.models.notification_log",
@@ -20,7 +18,6 @@ _MODEL_MODULES = {
     "TeamAssignment": "app.features.team.models.team_assignment",
     "Task": "app.features.task.models.task",
     "TaskValue": "app.features.task_value.models.task_value",
-    "Teacher": "app.features.teacher.models.teacher",
     "TeacherCheck": "app.features.teacher_check.models.teacher_check",
     "Trip": "app.features.trip.models.trip",
     "TripAssignment": "app.features.trip.models.trip_assignment",

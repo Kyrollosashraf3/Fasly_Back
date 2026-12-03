@@ -3,8 +3,10 @@ from sqlalchemy import (
     Column,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
+    UniqueConstraint,
     func,
     text,
 )
@@ -16,10 +18,23 @@ TABLE = "user_assigns"
 
 
 class UserAssignment(Base):
-    """One role held by a person, optionally inside a class."""
+    """Central membership linking a person, role, church, and optional class."""
 
     __tablename__ = TABLE
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["person_id", "church_id"],
+            ["persons.id", "persons.church_id"],
+            name="fk_user_assigns_person_church",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["class_id", "church_id"],
+            ["classes.id", "classes.church_id"],
+            name="fk_user_assigns_class_church",
+            ondelete="RESTRICT",
+        ),
+        UniqueConstraint("id", "church_id", name="uq_user_assigns_id_church"),
         Index("ix_assigns_person", "person_id"),
         Index("ix_assigns_class", "class_id"),
         Index("ix_assigns_church", "church_id"),
@@ -38,33 +53,34 @@ class UserAssignment(Base):
     church_id = Column(
         Integer,
         ForeignKey("churches.id", ondelete="RESTRICT"),
-        nullable=True,
-    )
-    person_id = Column(
-        Integer,
-        ForeignKey("persons.id"),
         nullable=False,
     )
+    person_id = Column(Integer, nullable=False)
     role_id = Column(
         Integer,
-        ForeignKey("roles.id"),
-        nullable=True,
+        ForeignKey("roles.id", ondelete="RESTRICT"),
+        nullable=False,
     )
-    class_id = Column(
-        Integer,
-        ForeignKey("classes.id"),
-        nullable=True,
-    )
-    is_active = Column(Boolean, nullable=True, default=True)
+    class_id = Column(Integer, nullable=True)
+    is_active = Column(Boolean, nullable=False, default=True)
     created_at = Column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
-    # Relationships
     church = relationship("Church")
-    person = relationship("Person")
+    person = relationship(
+        "Person",
+        back_populates="assignments",
+        foreign_keys=[person_id],
+        primaryjoin="UserAssignment.person_id == Person.id",
+    )
     role = relationship("Role")
-    class_ = relationship("SchoolClass")
+    class_ = relationship(
+        "SchoolClass",
+        back_populates="user_assignments",
+        foreign_keys=[class_id],
+        primaryjoin="UserAssignment.class_id == SchoolClass.id",
+    )
     attends = relationship("Attend", back_populates="user_assignment")
     subject_follow_ups = relationship(
         "FollowUp",
@@ -76,9 +92,20 @@ class UserAssignment(Base):
         foreign_keys="FollowUp.teacher_assignment_id",
         back_populates="teacher_assignment",
     )
+    teacher_checks = relationship(
+        "TeacherCheck",
+        foreign_keys="TeacherCheck.teacher_assignment_id",
+        back_populates="teacher_assignment",
+    )
+    team_assignments = relationship(
+        "TeamAssignment",
+        foreign_keys="TeamAssignment.assignment_id",
+        back_populates="assignment",
+    )
 
     def __repr__(self) -> str:
         return (
             f"<UserAssignment id={self.id} person={self.person_id} "
-            f"role={self.role_id} class={self.class_id}>"
+            f"role={self.role_id} church={self.church_id} class={self.class_id} "
+            f"active={self.is_active}>"
         )

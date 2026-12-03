@@ -19,38 +19,14 @@ TABLE = "users"
 
 
 class User(Base):
-    """    Login accounts *only*: phone + password + role.
-
-    The phone number is the only handle: an administrator registers the
-    number (``POST /auth/users`` or the Excel import) and the owner picks
-    his password himself from the signup screen. ``password_hash`` is NULL
-    until then.
-
-    Everything else (name, phone, class) is resolved through exactly one of
-    the owner links - enforced by ``ck_users_role_owner`` - and an account may
-    also point at a shared person row through ``person_id``:
-
-        role=teacher | role=admin -> teacher_id   (class comes from teacher)
-        role=user                 -> boy_id       (class comes from boy)
-        role=general_admin          -> teacher_id   + that servant's classes
-                                     (REQUIRED - the group lives in
-                                     ``general_admin_classes.teacher_id``)
-        role=super_admin          -> teacher_id optional, boy_id never
-                                     (sees every class; teacher gives a name)
-    """
+    """Authentication accounts only: phone + password + primary role + person_id."""
 
     __tablename__ = TABLE
     __table_args__ = (
         CheckConstraint(
-            "(role IN ('teacher', 'admin') AND teacher_id IS NOT NULL"
-            " AND boy_id IS NULL AND church_id IS NOT NULL)"
-            " OR (role = 'user' AND boy_id IS NOT NULL AND teacher_id IS NULL"
-            " AND church_id IS NOT NULL)"
-            " OR (role = 'general_admin' AND teacher_id IS NOT NULL"
-            " AND boy_id IS NULL AND church_id IS NOT NULL)"
-            " OR (role = 'abona' AND boy_id IS NULL AND church_id IS NOT NULL)"
-            " OR (role = 'super_admin' AND boy_id IS NULL)",
-            name="ck_users_role_owner",
+            "(role = 'super_admin' AND church_id IS NULL)"
+            " OR (role <> 'super_admin' AND church_id IS NOT NULL AND person_id IS NOT NULL)",
+            name="ck_users_role_person",
         ),
         Index(
             "uq_users_person_id",
@@ -61,7 +37,6 @@ class User(Base):
     )
 
     id = Column(Integer, primary_key=True, index=True)
-    #: NULL only for the platform owner (super_admin), who sees all churches.
     church_id = Column(
         Integer,
         ForeignKey("churches.id", ondelete="RESTRICT"),
@@ -78,24 +53,9 @@ class User(Base):
         ),
         nullable=False,
     )
-    teacher_id = Column(
-        Integer,
-        ForeignKey("teachers.id", ondelete="CASCADE"),
-        nullable=True,
-        unique=True,
-        index=True,
-    )
-    boy_id = Column(
-        Integer,
-        ForeignKey("boys.id", ondelete="CASCADE"),
-        nullable=True,
-        unique=True,
-        index=True,
-    )
-    #: Optional link to the shared person directory; one login per person.
     person_id = Column(
         Integer,
-        ForeignKey("persons.id", name="fk_users_person"),
+        ForeignKey("persons.id", name="fk_users_person", ondelete="RESTRICT"),
         nullable=True,
     )
     created_at = Column(
@@ -112,50 +72,72 @@ class User(Base):
 
     # Relationships
     church = relationship("Church")
-    teacher = relationship("Teacher", back_populates="user", uselist=False)
-    boy = relationship("Boy", back_populates="user", uselist=False)
-    person = relationship("Person")
+    person = relationship("Person", back_populates="user")
     attends = relationship("Attend", back_populates="recorder")
     teacher_checks = relationship("TeacherCheck", back_populates="recorder")
     follow_ups = relationship("FollowUp", back_populates="recorder")
     trips = relationship("Trip", back_populates="recorder")
     subscriptions = relationship("Subscription", back_populates="creator")
-    servant_trips = relationship("ServantTrip", back_populates="recorder")
-    servant_trip_subscriptions = relationship(
-        "ServantTripSubscription", back_populates="creator"
-    )
+    task_values = relationship("TaskValue", back_populates="creator")
+
+    @property
+    def active_assignments(self) -> list:
+        if self.person is None:
+            return []
+        return [
+            assignment
+            for assignment in self.person.assignments
+            if assignment.is_active
+            and (self.church_id is None or assignment.church_id == self.church_id)
+        ]
 
     @property
     def managed_class_ids(self) -> list[int]:
-        """The classes a stage amin answers for - empty for every other role.
+        """Classes managed by this user via active GENERAL_ADMIN assignments."""
+        return sorted(
+            {
+                assignment.class_id
+                for assignment in self.active_assignments
+                if assignment.role is not None
+                and assignment.role.name == "GENERAL_ADMIN"
+                and assignment.class_id is not None
+            }
+        )
 
-        The rows hang off the linked servant, not off this login, so an
-        unlinked account simply has none.
-        """
-        if self.teacher is None:
-            return []
-        return sorted(link.class_id for link in self.teacher.managed_classes)
+    @property
+    def assignment_roles(self) -> list[str]:
+        return sorted(
+            {
+                assignment.role.name
+                for assignment in self.active_assignments
+                if assignment.role is not None
+            }
+        )
+
+    @property
+    def class_ids(self) -> list[int]:
+        return sorted(
+            {
+                assignment.class_id
+                for assignment in self.active_assignments
+                if assignment.class_id is not None
+            }
+        )
 
     @property
     def display_name(self) -> str | None:
-        """Name comes from the linked teacher, boy or shared person row."""
-        if self.teacher is not None:
-            return self.teacher.teacher_name
-        if self.boy is not None:
-            return self.boy.boy_name
-        if self.person is not None:
-            return self.person.full_name
-        return None
+        return self.person.full_name if self.person is not None else None
 
     @property
     def handle(self) -> str:
-        """The identifier this login answers to."""
         return self.phone
 
     @property
     def pending_signup(self) -> bool:
-        """True while the account exists but no password was set yet."""
         return not self.password_hash
 
     def __repr__(self) -> str:
-        return f"<User id={self.id} phone={self.phone} role={self.role}>"
+        return (
+            f"<User id={self.id} phone={self.phone} role={self.role} "
+            f"person_id={self.person_id}>"
+        )

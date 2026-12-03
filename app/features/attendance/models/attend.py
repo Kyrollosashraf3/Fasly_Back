@@ -6,6 +6,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     Text,
@@ -20,20 +21,22 @@ TABLE = "attends"
 
 
 class Attend(Base):
-    """Friday attendance of one person, recorded through a user assignment.
-
-    ``present=True`` = حاضر, ``False`` = غائب. The assignment says *who* the
-    row is for (``person_id``) and which role/class that person holds.
-
-    ``class_id`` is a *historical snapshot* of the assignment's class on
-    ``date``; moving a person to another class never rewrites old rows.
-
-    Every FK here is RESTRICT: this row outlives the assignment, the class and
-    the account that recorded it.
-    """
+    """Friday attendance of one person, recorded through a user assignment."""
 
     __tablename__ = TABLE
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["user_assignment_id", "church_id"],
+            ["user_assigns.id", "user_assigns.church_id"],
+            name="fk_attends_user_assignment_church",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["class_id", "church_id"],
+            ["classes.id", "classes.church_id"],
+            name="fk_attends_class_church",
+            ondelete="RESTRICT",
+        ),
         UniqueConstraint(
             "user_assignment_id",
             "date",
@@ -49,22 +52,8 @@ class Attend(Base):
         nullable=False,
         index=True,
     )
-    user_assignment_id = Column(
-        Integer,
-        ForeignKey(
-            "user_assigns.id",
-            name="fk_attends_user_assignment",
-            ondelete="RESTRICT",
-        ),
-        nullable=False,
-        index=True,
-    )
-    class_id = Column(
-        Integer,
-        ForeignKey("classes.id", ondelete="RESTRICT"),
-        nullable=False,
-        index=True,
-    )
+    user_assignment_id = Column(Integer, nullable=False, index=True)
+    class_id = Column(Integer, nullable=False, index=True)
     date = Column(Date, nullable=False, default=date.today, index=True)
     present = Column(Boolean, nullable=False, default=False)
     liturgy = Column(Boolean, nullable=False, default=False)
@@ -81,10 +70,19 @@ class Attend(Base):
         server_default=func.now(),
     )
 
-    # Relationships
     church = relationship("Church")
-    user_assignment = relationship("UserAssignment", back_populates="attends")
-    class_ = relationship("SchoolClass", back_populates="attends")
+    user_assignment = relationship(
+        "UserAssignment",
+        back_populates="attends",
+        foreign_keys=[user_assignment_id],
+        primaryjoin="Attend.user_assignment_id == UserAssignment.id",
+    )
+    class_ = relationship(
+        "SchoolClass",
+        back_populates="attends",
+        foreign_keys=[class_id],
+        primaryjoin="Attend.class_id == SchoolClass.id",
+    )
     recorder = relationship("User", back_populates="attends")
 
     def __repr__(self) -> str:
