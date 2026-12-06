@@ -82,7 +82,7 @@ def send_message(
         body=log.body,
         link=log.link,
         class_id=log.class_id,
-        teacher_ids=data.teacher_ids,
+        teacher_assignment_ids=data.teacher_assignment_ids,
         tag=f"manual-{log.id}",
     )
     return SendOut(

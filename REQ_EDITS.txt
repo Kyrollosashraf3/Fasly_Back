@@ -1,0 +1,34 @@
+in teacher_checks
+هنسجل الترو فقط 
+لكن الfalse مش هنسجله 
+زي مابنعمل ف لحضور  - و التعديل دا ظبطه ف الريبورتات بتاعت الخادم 
+
+ALTER TABLE teacher_checks
+    ALTER COLUMN attend DROP NOT NULL,
+    ALTER COLUMN prepare DROP NOT NULL,
+    ALTER COLUMN liturgy DROP NOT NULL,
+    ALTER COLUMN follow DROP NOT NULL,
+    ALTER COLUMN teachers_meeting DROP NOT NULL;
+
+    UPDATE teacher_checks
+SET
+    attend = NULLIF(attend, FALSE),
+    prepare = NULLIF(prepare, FALSE),
+    liturgy = NULLIF(liturgy, FALSE),
+    follow = NULLIF(follow, FALSE),
+    teachers_meeting = NULLIF(teachers_meeting, FALSE);
+
+
+=========================================
+فا خليه يسشجل الترو فقط - غير كدا مايسجلش اصلا
+و انأكد ان الترو بيتحسب كدا ف التقارير 
+
+في الحضور انا عملت 
+DELETE FROM attends
+WHERE present IS FALSE
+  AND liturgy IS FALSE;
+
+
+UPDATE attends
+SET liturgy = NULL
+WHERE liturgy IS FALSE;

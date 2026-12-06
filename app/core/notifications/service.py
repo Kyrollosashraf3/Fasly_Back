@@ -18,6 +18,7 @@ from app.core.data.common import (
     MANAGERS,
     ensure_manager,
     ensure_my_class,
+    has_role,
     is_unrestricted,
     my_class_ids,
     owner_class_id,
@@ -30,32 +31,42 @@ from app.models.enums import RoleEnum
 from app.features.notification.models.notification_inbox import NotificationInbox
 from app.features.notification.models.notification_log import NotificationLog
 from app.features.notification.models.push_device import PushDevice
-from app.features.school_class.models.school_class import SchoolClass
-from app.features.teacher.models.teacher import Teacher
+from app.features.role.models.role import Role
 from app.features.user.models.user import User
+from app.features.user_assignment.models.user_assignment import UserAssignment
 from app.features.notification.schemas.notification import SendCreate, SubscriptionCreate
 
 logger = get_logger(__name__)
 
-#: Anyone whose phone should ring: a servant, a class amin or a stage amin. The
-#: church-wide amin is left out on purpose - he writes the messages, he is not
-#: notified.
-RECIPIENT_ROLES = (RoleEnum.TEACHER, RoleEnum.ADMIN, RoleEnum.GENERAL_ADMIN)
+#: Assignment roles whose phone should ring: a servant, a class amin or a stage
+#: amin. The church-wide amin writes the messages, he is not notified.
+RECIPIENT_ROLES = ("TEACHER", "ADMIN", "GENERAL_ADMIN")
 
 #: Where a tap lands when a message carries no link of its own.
 DEFAULT_LINK = "#/"
 
 
-def _target(query, class_id: int | None, teacher_ids: list[int] | None):
-    """Apply an audience to a query already joined on ``User``.
+def _recipient_query(db: Session, church_id: int):
+    """Users with an active staff assignment inside ``church_id``."""
+    return (
+        db.query(User)
+        .join(UserAssignment, UserAssignment.person_id == User.person_id)
+        .join(Role, Role.id == UserAssignment.role_id)
+        .filter(
+            User.church_id == church_id,
+            UserAssignment.is_active.is_(True),
+            UserAssignment.church_id == church_id,
+            Role.name.in_(RECIPIENT_ROLES),
+        )
+    )
 
-    Named servants win over a class: ``teacher_ids`` is the narrower ask, and
-    the caller has already pinned ``class_id`` to what this login may reach.
-    """
-    if teacher_ids is not None:
-        return query.filter(User.teacher_id.in_(teacher_ids))
+
+def _target(query, class_id: int | None, teacher_assignment_ids: list[int] | None):
+    """Apply an audience to a query already joined through assignments."""
+    if teacher_assignment_ids is not None:
+        return query.filter(UserAssignment.id.in_(teacher_assignment_ids))
     if class_id is not None:
-        return query.filter(Teacher.class_id == class_id)
+        return query.filter(UserAssignment.class_id == class_id)
     return query
 
 
@@ -63,58 +74,51 @@ def recipient_users(
     db: Session,
     church_id: int,
     class_id: int | None = None,
-    teacher_ids: list[int] | None = None,
+    teacher_assignment_ids: list[int] | None = None,
 ) -> list[User]:
     """The logins a message is written for: one church, then class / servants."""
-    query = db.query(User).filter(
-        User.role.in_(RECIPIENT_ROLES),
-        User.teacher_id.isnot(None),
-        User.church_id == church_id,
-    )
-    if teacher_ids is not None or class_id is not None:
-        query = query.outerjoin(Teacher, Teacher.id == User.teacher_id)
-    return _target(query, class_id, teacher_ids).all()
+    query = _recipient_query(db, church_id).distinct()
+    return _target(query, class_id, teacher_assignment_ids).all()
 
 
 def devices_for(
     db: Session,
     church_id: int,
     class_id: int | None = None,
-    teacher_ids: list[int] | None = None,
+    teacher_assignment_ids: list[int] | None = None,
 ) -> list[PushDevice]:
     """Live subscriptions of that church's audience (nothing narrowed = all its classes)."""
     query = (
         db.query(PushDevice)
         .join(User, User.id == PushDevice.user_id)
-        .outerjoin(Teacher, Teacher.id == User.teacher_id)
+        .join(UserAssignment, UserAssignment.person_id == User.person_id)
+        .join(Role, Role.id == UserAssignment.role_id)
         .filter(
-            User.role.in_(RECIPIENT_ROLES),
             PushDevice.fails < MAX_FAILS,
             PushDevice.church_id == church_id,
+            UserAssignment.is_active.is_(True),
+            UserAssignment.church_id == church_id,
+            Role.name.in_(RECIPIENT_ROLES),
         )
+        .distinct()
     )
-    return _target(query, class_id, teacher_ids).all()
+    return _target(query, class_id, teacher_assignment_ids).all()
 
 
 def staff_count(
     db: Session,
     church_id: int,
     class_id: int | None = None,
-    teacher_ids: list[int] | None = None,
+    teacher_assignment_ids: list[int] | None = None,
 ) -> int:
     """Servants in that church's audience, subscribed or not.
 
     The send screen shows this beside the device count so an amin can see who
     has still never switched their notifications on.
     """
-    query = db.query(func.count(User.id)).filter(
-        User.role.in_(RECIPIENT_ROLES),
-        User.teacher_id.isnot(None),
-        User.church_id == church_id,
-    )
-    if teacher_ids is not None or class_id is not None:
-        query = query.outerjoin(Teacher, Teacher.id == User.teacher_id)
-    return _target(query, class_id, teacher_ids).scalar() or 0
+    query = _recipient_query(db, church_id)
+    query = _target(query, class_id, teacher_assignment_ids)
+    return query.distinct().count()
 
 
 def send_now(
@@ -124,7 +128,7 @@ def send_now(
     body: str,
     link: str,
     class_id: int | None,
-    teacher_ids: list[int] | None = None,
+    teacher_assignment_ids: list[int] | None = None,
     tag: str | None = None,
 ) -> None:
     """Deliver a queued message and write the counts back into its log row.
@@ -143,7 +147,7 @@ def send_now(
             return
         # The audience is always one church: the log was written for it, so a
         # send can never drift into another tenant even if ids are reused.
-        targets = devices_for(db, log.church_id, class_id, teacher_ids)
+        targets = devices_for(db, log.church_id, class_id, teacher_assignment_ids)
         sent, failed = deliver(
             db,
             targets,
@@ -225,17 +229,17 @@ class NotificationService:
         only allowed to ask for all of them when he names the servants who should
         hear it - then the named list, not the class, is the audience.
         """
-        if self.user.role == RoleEnum.SUPER_ADMIN:
+        if is_unrestricted(self.user):
             return requested
 
         ensure_manager(self.user)
-        if self.user.role == RoleEnum.ABONA:
+        if has_role(self.user, RoleEnum.ABONA):
             # The church amin owns every class of his church: None means a
             # church-wide send, a picked class is checked against his church.
             if requested is not None:
                 ensure_my_class(self.db, self.user, requested)
             return requested
-        if self.user.role == RoleEnum.GENERAL_ADMIN:
+        if has_role(self.user, RoleEnum.GENERAL_ADMIN):
             if requested is None:
                 if not named_servants:
                     raise HTTPException(
@@ -257,17 +261,17 @@ class NotificationService:
         The counts on the send screen are read-only, so a stage amin may add up
         his whole group instead of picking one class - a send still needs the pick.
         """
-        if self.user.role == RoleEnum.SUPER_ADMIN:
+        if is_unrestricted(self.user):
             return None if requested is None else [requested]
 
         ensure_manager(self.user)
-        if self.user.role == RoleEnum.ABONA:
+        if has_role(self.user, RoleEnum.ABONA):
             if requested is not None:
                 ensure_my_class(self.db, self.user, requested)
                 return [requested]
             # Church-wide: every class of his own church, never another's.
             return my_class_ids(self.db, self.user) or []
-        if self.user.role == RoleEnum.GENERAL_ADMIN:
+        if has_role(self.user, RoleEnum.GENERAL_ADMIN):
             if requested is not None:
                 ensure_my_class(self.db, self.user, requested)
                 return [requested]
@@ -276,35 +280,52 @@ class NotificationService:
         single = owner_class_id(self.db, self.user)
         return [] if single is None else [single]
 
-    def audience_teacher_ids(
+    def audience_teacher_assignment_ids(
         self, requested: list[int] | None, class_id: int | None, church_id: int
     ) -> list[int] | None:
-        """Named servants, kept inside this church and what this login may reach.
+        """Named servant assignments, kept inside this church and this login's reach.
 
-        The ids are checked against the servant rows themselves - not against
-        the logins behind them - so naming a servant who has never made an
-        account is a send with a smaller audience, not an error. A servant from
-        another church is refused here, before any device is ever resolved.
+        The ids are checked against active ``TEACHER``/``ADMIN`` assignments
+        themselves - not against the logins behind them - so naming a servant
+        who has never made an account is a send with a smaller audience, not an
+        error. An assignment from another church is refused here, before any
+        device is ever resolved.
         """
         if not requested:
             return None
 
-        wanted = sorted({int(teacher_id) for teacher_id in requested})
-        query = self.db.query(Teacher.id).filter(
-            Teacher.id.in_(wanted), Teacher.church_id == church_id
+        wanted = sorted({int(assignment_id) for assignment_id in requested})
+        query = (
+            self.db.query(UserAssignment.id)
+            .join(Role, Role.id == UserAssignment.role_id)
+            .filter(
+                UserAssignment.id.in_(wanted),
+                UserAssignment.church_id == church_id,
+                UserAssignment.is_active.is_(True),
+                Role.name.in_(("TEACHER", "ADMIN")),
+            )
         )
         if class_id is not None:
-            query = query.filter(Teacher.class_id == class_id)
-        allowed = {teacher_id for (teacher_id,) in query.all()}
-        missing = [teacher_id for teacher_id in wanted if teacher_id not in allowed]
+            query = query.filter(UserAssignment.class_id == class_id)
+        allowed = {assignment_id for (assignment_id,) in query.all()}
+        missing = [assignment_id for assignment_id in wanted if assignment_id not in allowed]
         if not is_unrestricted(self.user):
             # Naming servants needs its own check: a stage amin may only name
             # servants of the classes he answers for.
             reachable = my_class_ids(self.db, self.user) or []
-            outside = self.db.query(Teacher.id).filter(
-                Teacher.id.in_(wanted), Teacher.class_id.notin_(reachable)
-            ).all()
-            missing.extend(teacher_id for (teacher_id,) in outside)
+            outside = (
+                self.db.query(UserAssignment.id)
+                .join(Role, Role.id == UserAssignment.role_id)
+                .filter(
+                    UserAssignment.id.in_(wanted),
+                    UserAssignment.church_id == church_id,
+                    UserAssignment.is_active.is_(True),
+                    Role.name.in_(("TEACHER", "ADMIN")),
+                    UserAssignment.class_id.notin_(reachable or [-1]),
+                )
+                .all()
+            )
+            missing.extend(assignment_id for (assignment_id,) in outside)
         if missing:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -315,21 +336,27 @@ class NotificationService:
     def devices(
         self,
         class_id: int | None,
-        teacher_ids: list[int] | None = None,
+        teacher_assignment_ids: list[int] | None = None,
         church_id: int | None = None,
     ) -> list[PushDevice]:
         return devices_for(
-            self.db, church_id or self._send_church_id(class_id), class_id, teacher_ids
+            self.db,
+            church_id or self._send_church_id(class_id),
+            class_id,
+            teacher_assignment_ids,
         )
 
     def count_staff(
         self,
         class_id: int | None,
-        teacher_ids: list[int] | None = None,
+        teacher_assignment_ids: list[int] | None = None,
         church_id: int | None = None,
     ) -> int:
         return staff_count(
-            self.db, church_id or self._send_church_id(class_id), class_id, teacher_ids
+            self.db,
+            church_id or self._send_church_id(class_id),
+            class_id,
+            teacher_assignment_ids,
         )
 
     def status(self, requested_class_id: int | None = None) -> dict:
@@ -351,7 +378,7 @@ class NotificationService:
             "devices": 0,
             "staff": 0,
         }
-        if self.user.role in MANAGERS:
+        if is_manager(self.user):
             targets = self.audience_class_ids(requested_class_id)
             selected = getattr(self.user, "selected_church_id", None)
             if targets is None and selected is not None:
@@ -382,14 +409,16 @@ class NotificationService:
         a message is readable in the app even if no phone answers.
         """
         class_id = self.audience_class_id(
-            data.class_id, named_servants=bool(data.teacher_ids)
+            data.class_id, named_servants=bool(data.teacher_assignment_ids)
         )
         church_id = self._send_church_id(class_id)
-        teacher_ids = self.audience_teacher_ids(data.teacher_ids, class_id, church_id)
-        devices = self.devices(class_id, teacher_ids, church_id=church_id)
-        users = recipient_users(self.db, church_id, class_id, teacher_ids)
+        teacher_assignment_ids = self.audience_teacher_assignment_ids(
+            data.teacher_assignment_ids, class_id, church_id
+        )
+        devices = self.devices(class_id, teacher_assignment_ids, church_id=church_id)
+        users = recipient_users(self.db, church_id, class_id, teacher_assignment_ids)
 
-        if teacher_ids is not None:
+        if teacher_assignment_ids is not None:
             audience = "servants"
         else:
             audience = "class" if class_id is not None else "all"
@@ -434,7 +463,7 @@ class NotificationService:
     def history(self, limit: int = 50) -> list[NotificationLog]:
         query = self.db.query(NotificationLog).order_by(NotificationLog.id.desc())
         selected = getattr(self.user, "selected_church_id", None)
-        if self.user.role != RoleEnum.SUPER_ADMIN:
+        if not is_unrestricted(self.user):
             # Church first, then class: no other tenant's log is ever visible.
             query = query.filter(NotificationLog.church_id == self.user.church_id)
             mine = my_class_ids(self.db, self.user) or []

@@ -54,11 +54,6 @@ class Group(Base):
     )
     teacher_assignment_id = Column(Integer, nullable=False)
     boy_assignment_id = Column(Integer, nullable=False)
-    # Legacy, denormalised owner ids. They stay populated while the old
-    # screens (and historical rows) still read them, but every service now
-    # resolves the relationship through the assignment columns above.
-    teacher_id = Column(Integer, ForeignKey("teachers.id"), nullable=True)
-    boy_id = Column(Integer, ForeignKey("boys.id"), nullable=True)
     created_at = Column(
         DateTime(timezone=True),
         nullable=False,
@@ -76,8 +71,6 @@ class Group(Base):
         foreign_keys=[boy_assignment_id],
         primaryjoin="Group.boy_assignment_id == UserAssignment.id",
     )
-    teacher = relationship("Teacher", back_populates="groups")
-    boy = relationship("Boy", back_populates="groups")
 
     def __repr__(self) -> str:
         return (

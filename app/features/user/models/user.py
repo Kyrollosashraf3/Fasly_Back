@@ -58,21 +58,6 @@ class User(Base):
         ForeignKey("persons.id", name="fk_users_person", ondelete="RESTRICT"),
         nullable=True,
     )
-    # Transition columns kept while the legacy boys/teachers screens and the
-    # historical data migration still speak in these ids. Authorization never
-    # relies on them: scope comes from ``person_id`` + ``user_assigns``.
-    teacher_id = Column(
-        Integer,
-        ForeignKey("teachers.id", name="fk_users_teacher", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
-    )
-    boy_id = Column(
-        Integer,
-        ForeignKey("boys.id", name="fk_users_boy", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
-    )
     created_at = Column(
         DateTime(timezone=True),
         nullable=False,
@@ -88,8 +73,6 @@ class User(Base):
     # Relationships
     church = relationship("Church")
     person = relationship("Person", back_populates="user")
-    teacher = relationship("Teacher", back_populates="user")
-    boy = relationship("Boy", back_populates="user")
     attends = relationship("Attend", back_populates="recorder")
     teacher_checks = relationship("TeacherCheck", back_populates="recorder")
     follow_ups = relationship("FollowUp", back_populates="recorder")
@@ -176,13 +159,7 @@ class User(Base):
 
     @property
     def display_name(self) -> str | None:
-        if self.person is not None:
-            return self.person.full_name
-        if self.teacher is not None:
-            return self.teacher.teacher_name
-        if self.boy is not None:
-            return self.boy.boy_name
-        return None
+        return self.person.full_name if self.person is not None else None
 
     @property
     def handle(self) -> str:

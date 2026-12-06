@@ -7,6 +7,12 @@ Every permission question lives here:
 - ``general_admin`` / ``admin`` / ``teacher`` / ``assest`` / ``user`` resolve
   their permissions from their ``person_id`` and active ``user_assigns`` rows
   inside their ``church_id``.
+
+The legacy ``boys`` / ``teachers`` tables no longer exist: every identity is a
+``persons`` row, and every business relationship points at a ``user_assigns``
+row (``boy_assignment_id`` for participants, ``teacher_assignment_id`` for the
+responsible servant/recorder, ``user_assignment_id`` when a record belongs to
+exactly one assignment).
 """
 
 from __future__ import annotations
@@ -17,13 +23,12 @@ from datetime import date, datetime
 from typing import Any, Callable, Iterable
 
 from fastapi import HTTPException, status
-from sqlalchemy import and_, or_
+from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Query, Session, joinedload
 
 from app.config.logger import get_logger
 from app.features.attendance.models.attend import Attend
-from app.features.boy.models.boy import Boy
 from app.features.church.models.church import Church
 from app.features.follow_up.models.follow_up import FollowUp
 from app.features.group.models.group import Group
@@ -32,7 +37,6 @@ from app.features.role.models.role import Role
 from app.features.school_class.models.school_class import SchoolClass
 from app.features.subscription.models.subscription import Subscription
 from app.features.task_value.models.task_value import TaskValue
-from app.features.teacher.models.teacher import Teacher
 from app.features.teacher_check.models.teacher_check import TeacherCheck
 from app.features.team.models.team import Team
 from app.features.team.models.team_assignment import TeamAssignment
@@ -86,6 +90,8 @@ _ASSIGNMENT_NAME_TO_ROLE_ENUM: dict[str, RoleEnum] = {
 STAFF_ASSIGNMENT_ROLES = ("TEACHER", "ADMIN", "GENERAL_ADMIN", "ABONA", "ASSEST")
 SERVANT_ASSIGNMENT_ROLES = ("TEACHER", "ADMIN")
 VISITOR_ASSIGNMENT_ROLES = ("TEACHER", "ADMIN", "GENERAL_ADMIN", "ABONA")
+PARTICIPANT_ASSIGNMENT_ROLES = ("BOY",)
+TARGET_ASSIGNMENT_ROLES = ("BOY", "TEACHER", "ADMIN", "GENERAL_ADMIN", "ABONA")
 
 
 # ============================================================== who am I
@@ -139,6 +145,11 @@ def effective_role_enums(user: User) -> set[RoleEnum]:
 
 def is_manager(user: User) -> bool:
     return bool(effective_role_enums(user) & set(MANAGERS))
+
+
+def has_role(user: User, *roles: RoleEnum) -> bool:
+    """True when the login holds any of ``roles`` through an active assignment."""
+    return bool(effective_role_enums(user) & set(roles))
 
 
 def is_unrestricted(user: User) -> bool:
@@ -343,7 +354,7 @@ def ensure_staff(user: User) -> None:
     if is_unrestricted(user):
         return
     if not (effective_role_enums(user) & set(STAFF)):
-        deny("You do not have permission to view servants.")
+        deny("You do not have permission to view the directory.")
 
 
 def ensure_my_class(db: Session, user: User, class_id: int | None) -> None:
@@ -599,6 +610,237 @@ def assignment_ids_for_person(
     return [int(row[0]) for row in query.all()]
 
 
+def person_ids_for_assignments(
+    db: Session, assignment_ids: Iterable[int]
+) -> list[int]:
+    """Distinct person ids behind a set of assignments, preserving order."""
+    ids = {int(a) for a in assignment_ids if a is not None}
+    if not ids:
+        return []
+    rows = (
+        db.query(UserAssignment.person_id)
+        .filter(UserAssignment.id.in_(ids))
+        .distinct()
+        .all()
+    )
+    return [int(row[0]) for row in rows]
+
+
+def assignment_rows(
+    db: Session, assignment_ids: Iterable[int]
+) -> dict[int, UserAssignment]:
+    """Load assignments (with role + person) by id, keyed by id."""
+    ids = {int(a) for a in assignment_ids if a is not None}
+    if not ids:
+        return {}
+    return {
+        row.id: row
+        for row in db.query(UserAssignment)
+        .options(joinedload(UserAssignment.role), joinedload(UserAssignment.person))
+        .filter(UserAssignment.id.in_(ids))
+        .all()
+    }
+
+
+def assignment_ids_for_people(
+    db: Session,
+    person_ids: Iterable[int],
+    *,
+    role_names: Iterable[str] | None = None,
+    class_id: int | None = None,
+    church_id: int | None = None,
+    active_only: bool = True,
+) -> list[int]:
+    """Assignment ids belonging to any of ``person_ids``, narrowed by role/class."""
+    ids = {int(p) for p in person_ids if p is not None}
+    if not ids:
+        return []
+    query = db.query(UserAssignment.id).filter(UserAssignment.person_id.in_(ids))
+    if role_names is not None:
+        query = query.join(Role, UserAssignment.role_id == Role.id).filter(
+            Role.name.in_(list(role_names))
+        )
+    if class_id is not None:
+        query = query.filter(UserAssignment.class_id == class_id)
+    if church_id is not None:
+        query = query.filter(UserAssignment.church_id == church_id)
+    if active_only:
+        query = query.filter(UserAssignment.is_active.is_(True))
+    return [int(row[0]) for row in query.order_by(UserAssignment.id).all()]
+
+
+def assignment_ids_for_participants(
+    db: Session,
+    person_ids: Iterable[int],
+    class_id: int | None = None,
+    *,
+    church_id: int | None = None,
+) -> list[int]:
+    """The BOY assignments behind a set of person ids (optionally one class)."""
+    return assignment_ids_for_people(
+        db,
+        person_ids,
+        role_names=PARTICIPANT_ASSIGNMENT_ROLES,
+        class_id=class_id,
+        church_id=church_id,
+    )
+
+
+def assignment_ids_for_servants(
+    db: Session,
+    person_ids: Iterable[int],
+    class_id: int | None = None,
+    *,
+    church_id: int | None = None,
+) -> list[int]:
+    """The TEACHER/ADMIN assignments behind a set of person ids."""
+    return assignment_ids_for_people(
+        db,
+        person_ids,
+        role_names=SERVANT_ASSIGNMENT_ROLES,
+        class_id=class_id,
+        church_id=church_id,
+    )
+
+
+def assignment_person_map(
+    db: Session, assignment_ids: Iterable[int]
+) -> dict[int, int]:
+    """``assignment_id -> person_id`` for the requested ids."""
+    rows = assignment_rows(db, assignment_ids)
+    return {assignment_id: row.person_id for assignment_id, row in rows.items()}
+
+
+def person_assignment_map(
+    db: Session,
+    person_ids: Iterable[int],
+    *,
+    role_names: Iterable[str] | None = None,
+    class_id: int | None = None,
+    church_id: int | None = None,
+) -> dict[int, int]:
+    """``person_id -> assignment_id`` for the requested people.
+
+    When a person holds more than one matching assignment the lowest id wins;
+    callers that need a specific class must pass ``class_id``.
+    """
+    ids = {int(p) for p in person_ids if p is not None}
+    if not ids:
+        return {}
+    query = db.query(UserAssignment).options(joinedload(UserAssignment.role)).filter(
+        UserAssignment.person_id.in_(ids),
+        UserAssignment.is_active.is_(True),
+    )
+    if role_names is not None:
+        query = query.join(Role, UserAssignment.role_id == Role.id).filter(
+            Role.name.in_(list(role_names))
+        )
+    if class_id is not None:
+        query = query.filter(UserAssignment.class_id == class_id)
+    if church_id is not None:
+        query = query.filter(UserAssignment.church_id == church_id)
+    out: dict[int, int] = {}
+    for row in query.order_by(UserAssignment.id).all():
+        out.setdefault(row.person_id, row.id)
+    return out
+
+
+def _scope_person_role(
+    db: Session,
+    query: Query,
+    user: User,
+    *,
+    role_names: Iterable[str],
+    class_id: int | None = None,
+) -> Query:
+    query = scope_church(query, Person, user)
+    if is_only_boy(user):
+        if user.person_id is None:
+            return query.filter(Person.id < 0)
+        return query.filter(Person.id == user.person_id)
+    ensure_staff(user)
+    if class_id is not None:
+        ensure_my_class(db, user, class_id)
+    mine = my_class_ids(db, user)
+    sub = db.query(UserAssignment.person_id).filter(
+        UserAssignment.is_active.is_(True)
+    )
+    church_ids = my_church_ids(user)
+    if church_ids is not None:
+        sub = sub.filter(UserAssignment.church_id.in_(church_ids))
+    sub = sub.join(Role, UserAssignment.role_id == Role.id).filter(
+        Role.name.in_(list(role_names))
+    )
+    if class_id is not None:
+        sub = sub.filter(UserAssignment.class_id == class_id)
+    elif (
+        mine is not None
+        and RoleEnum.ABONA not in effective_role_enums(user)
+        and user.role != RoleEnum.SUPER_ADMIN
+    ):
+        sub = sub.filter(UserAssignment.class_id.in_(mine or [-1]))
+    return query.filter(Person.id.in_(sub))
+
+
+def scope_participant_persons(
+    db: Session,
+    query: Query,
+    user: User,
+    *,
+    class_id: int | None = None,
+) -> Query:
+    """Person rows that hold a BOY assignment this login may see."""
+    return _scope_person_role(
+        db, query, user, role_names=PARTICIPANT_ASSIGNMENT_ROLES, class_id=class_id
+    )
+
+
+def scope_servant_persons(
+    db: Session,
+    query: Query,
+    user: User,
+    *,
+    class_id: int | None = None,
+) -> Query:
+    """Person rows that hold a TEACHER/ADMIN assignment this login may see."""
+    return _scope_person_role(
+        db, query, user, role_names=SERVANT_ASSIGNMENT_ROLES, class_id=class_id
+    )
+
+
+def group_owner_map(db: Session) -> dict[int, int]:
+    """``boy_assignment_id -> teacher_assignment_id`` for every group row."""
+    return {
+        boy_assignment_id: teacher_assignment_id
+        for boy_assignment_id, teacher_assignment_id in db.query(
+            Group.boy_assignment_id, Group.teacher_assignment_id
+        ).all()
+    }
+
+
+def group_boy_assignment_ids_for_teacher(
+    db: Session, teacher_assignment_id: int
+) -> list[int]:
+    """The participant assignments filed under one servant assignment."""
+    return [
+        int(row[0])
+        for row in db.query(Group.boy_assignment_id)
+        .filter(Group.teacher_assignment_id == teacher_assignment_id)
+        .all()
+    ]
+
+
+def annotate_follow_ups(db: Session, records: Iterable[FollowUp]) -> list[FollowUp]:
+    """Warm the assignment/person links a follow-up response reads."""
+    rows = list(records)
+    for record in rows:
+        if record.boy_assignment is not None:
+            _ = record.boy_assignment.person
+        if record.teacher_assignment is not None:
+            _ = record.teacher_assignment.person
+    return rows
+
+
 def ensure_assignment_not_referenced(db: Session, assignment_id: int) -> None:
     """Reject deletion (409) when historical or active feature rows reference this assignment."""
     checks = [
@@ -682,6 +924,15 @@ class TeamScope:
     person_ids: list[int]
     boy_person_ids: list[int]
     teacher_person_ids: list[int]
+
+    #: Backwards-compatible aliases used by callers that predate the rename.
+    @property
+    def boy_ids(self) -> list[int]:
+        return self.boy_person_ids
+
+    @property
+    def teacher_ids(self) -> list[int]:
+        return self.teacher_person_ids
 
 
 def scoped_team(db: Session, user: User, team_id: int | None) -> TeamScope | None:
@@ -1076,214 +1327,7 @@ def is_past_friday(value: Any) -> bool:
     return value.weekday() == 4 and value <= date.today()
 
 
-# ===================================================== legacy <-> person bridge
-# The old ``boys`` / ``teachers`` rows carry no ``person_id``. They are matched
-# to the unified ``persons`` directory by normalised phone inside the church
-# (the same rule the data migration used), falling back to the exact name.
-# Everything below is the single place that mapping lives.
-
-
-def _person_for_legacy(
-    db: Session, *, church_id: int, phone: str | None, name: str | None
-) -> Person | None:
-    phone = normalise_phone(phone) if phone else None
-    if phone:
-        person = (
-            db.query(Person)
-            .filter(
-                Person.church_id == church_id,
-                or_(Person.phone == phone, Person.phone_2 == phone),
-            )
-            .first()
-        )
-        if person is not None:
-            return person
-    if name:
-        wanted = normalise_name(name)
-        for person in (
-            db.query(Person)
-            .filter(Person.church_id == church_id)
-            .order_by(Person.id)
-            .all()
-        ):
-            if normalise_name(person.full_name) == wanted:
-                return person
-    return None
-
-
-def _legacy_for_person(db: Session, model, name_attr: str, person: Person):
-    phone = normalise_phone(person.phone) if person.phone else None
-    if phone:
-        row = (
-            db.query(model)
-            .filter(
-                model.church_id == person.church_id,
-                or_(model.phone == phone, model.phone_2 == phone),
-            )
-            .first()
-        )
-        if row is not None:
-            return row
-    wanted = normalise_name(person.full_name)
-    for row in (
-        db.query(model)
-        .filter(model.church_id == person.church_id)
-        .order_by(model.id)
-        .all()
-    ):
-        if normalise_name(getattr(row, name_attr, "")) == wanted:
-            return row
-    return None
-
-
-def person_ids_for_boys(db: Session, boy_ids: Iterable[int]) -> dict[int, int]:
-    """``boy.id -> person.id`` for the legacy rows that have a person row."""
-    ids = list({int(b) for b in boy_ids if b is not None})
-    if not ids:
-        return {}
-    result: dict[int, int] = {}
-    for boy in db.query(Boy).filter(Boy.id.in_(ids)).all():
-        person = _person_for_legacy(
-            db, church_id=boy.church_id, phone=boy.phone, name=boy.boy_name
-        )
-        if person is not None:
-            result[boy.id] = person.id
-    return result
-
-
-def person_ids_for_teachers(db: Session, teacher_ids: Iterable[int]) -> dict[int, int]:
-    """``teacher.id -> person.id`` for the legacy rows that have a person row."""
-    ids = list({int(t) for t in teacher_ids if t is not None})
-    if not ids:
-        return {}
-    result: dict[int, int] = {}
-    for teacher in db.query(Teacher).filter(Teacher.id.in_(ids)).all():
-        person = _person_for_legacy(
-            db,
-            church_id=teacher.church_id,
-            phone=teacher.phone,
-            name=teacher.teacher_name,
-        )
-        if person is not None:
-            result[teacher.id] = person.id
-    return result
-
-
-def boy_ids_for_persons(db: Session, person_ids: Iterable[int]) -> dict[int, int]:
-    """``person.id -> boy.id`` - the inverse of :func:`person_ids_for_boys`."""
-    ids = list({int(p) for p in person_ids if p is not None})
-    if not ids:
-        return {}
-    result: dict[int, int] = {}
-    for person in db.query(Person).filter(Person.id.in_(ids)).all():
-        boy = _legacy_for_person(db, Boy, "boy_name", person)
-        if boy is not None:
-            result[person.id] = boy.id
-    return result
-
-
-def teacher_ids_for_persons(db: Session, person_ids: Iterable[int]) -> dict[int, int]:
-    """``person.id -> teacher.id`` - the inverse of :func:`person_ids_for_teachers`."""
-    ids = list({int(p) for p in person_ids if p is not None})
-    if not ids:
-        return {}
-    result: dict[int, int] = {}
-    for person in db.query(Person).filter(Person.id.in_(ids)).all():
-        teacher = _legacy_for_person(db, Teacher, "teacher_name", person)
-        if teacher is not None:
-            result[person.id] = teacher.id
-    return result
-
-
-def person_id_for_user(db: Session, user: User) -> int | None:
-    """The unified person behind a login, however the row was linked."""
-    if getattr(user, "person_id", None) is not None:
-        return int(user.person_id)
-    if getattr(user, "boy_id", None) is not None:
-        return person_ids_for_boys(db, [user.boy_id]).get(user.boy_id)
-    if getattr(user, "teacher_id", None) is not None:
-        return person_ids_for_teachers(db, [user.teacher_id]).get(user.teacher_id)
-    return None
-
-
-def legacy_boy_id_for_user(db: Session, user: User) -> int | None:
-    """The boy row behind this login, even when only ``person_id`` is set."""
-    if getattr(user, "boy_id", None) is not None:
-        return int(user.boy_id)
-    person_id = person_id_for_user(db, user)
-    if person_id is None:
-        return None
-    return boy_ids_for_persons(db, [person_id]).get(person_id)
-
-
-def legacy_teacher_id_for_user(db: Session, user: User) -> int | None:
-    """The servant row behind this login, even when only ``person_id`` is set."""
-    if getattr(user, "teacher_id", None) is not None:
-        return int(user.teacher_id)
-    person_id = person_id_for_user(db, user)
-    if person_id is None:
-        return None
-    return teacher_ids_for_persons(db, [person_id]).get(person_id)
-
-
-def _assignment_ids_for_person_ids(
-    db: Session,
-    person_ids: Iterable[int],
-    *,
-    class_id: int | None = None,
-    role_names: Iterable[str] | None = None,
-    church_id: int | None = None,
-    active_only: bool = False,
-) -> list[int]:
-    ids = list({int(p) for p in person_ids if p is not None})
-    if not ids:
-        return []
-    query = db.query(UserAssignment.id).filter(UserAssignment.person_id.in_(ids))
-    if church_id is not None:
-        query = query.filter(UserAssignment.church_id == church_id)
-    if role_names is not None:
-        query = query.join(
-            Role, UserAssignment.role_id == Role.id
-        ).filter(Role.name.in_(list(role_names)))
-    if class_id is not None:
-        query = query.filter(UserAssignment.class_id == class_id)
-    if active_only:
-        query = query.filter(UserAssignment.is_active.is_(True))
-    return [int(row[0]) for row in query.all()]
-
-
-def assignment_ids_for_boys(
-    db: Session,
-    boy_ids: Iterable[int],
-    class_id: int | None = None,
-    role_name: str | None = "BOY",
-) -> list[int]:
-    """The assignment ids behind legacy boy ids (optionally one class/role)."""
-    person_ids = person_ids_for_boys(db, boy_ids).values()
-    return _assignment_ids_for_person_ids(
-        db, person_ids, class_id=class_id, role_names=(role_name,) if role_name else None
-    )
-
-
-def assignment_ids_for_teachers(
-    db: Session,
-    teacher_ids: Iterable[int],
-    class_id: int | None = None,
-    role_name: str | None = None,
-) -> list[int]:
-    """The assignment ids behind legacy teacher ids (default servant roles)."""
-    person_ids = person_ids_for_teachers(db, teacher_ids).values()
-    roles = (role_name,) if role_name else SERVANT_ASSIGNMENT_ROLES
-    return _assignment_ids_for_person_ids(
-        db, person_ids, class_id=class_id, role_names=roles
-    )
-
-
-# ================================================= legacy -> assignment sync
-# Creating or editing a legacy ``boys`` / ``teachers`` row also maintains the
-# unified person directory and the assignment that gives the person their
-# role. This is the only write path for that bridge - feature services never
-# duplicate the lookup rules.
+# ==================================================== assignment sync
 
 
 def role_by_name(db: Session, name: str) -> Role:
@@ -1300,7 +1344,7 @@ def role_name_for_enum(role: RoleEnum) -> str | None:
     return _ROLE_ENUM_TO_ASSIGNMENT_NAME.get(role)
 
 
-def _available_phone(
+def available_phone(
     db: Session, phone: str | None, *, person_id: int | None = None
 ) -> str | None:
     """A phone that ``persons`` can hold without breaking its global unique key."""
@@ -1313,6 +1357,10 @@ def _available_phone(
     if query.first() is not None:
         return None
     return phone
+
+
+#: Backwards-compatible alias used by older imports.
+_available_phone = available_phone
 
 
 def ensure_assignment(
@@ -1351,117 +1399,6 @@ def ensure_assignment(
     return assignment
 
 
-def ensure_person_for_legacy(
-    db: Session,
-    row,
-    *,
-    name_attr: str,
-    role_name: str,
-    is_boy: bool,
-    class_id: int | None = None,
-) -> tuple[Person, UserAssignment]:
-    """Mirror one legacy boy/teacher row into ``persons`` + ``user_assigns``.
-
-    The person is matched exactly like the data migration did: normalised
-    phone inside the church first, then the exact normalised name. A phone
-    already owned by another person is left off rather than causing a unique
-    key violation, so the name match still finds the right row next time.
-    """
-    name = getattr(row, name_attr, None) or ""
-    person = _person_for_legacy(
-        db, church_id=row.church_id, phone=getattr(row, "phone", None), name=name
-    )
-    phone = _available_phone(
-        db, getattr(row, "phone", None), person_id=person.id if person else None
-    )
-    phone_2 = _available_phone(
-        db, getattr(row, "phone_2", None), person_id=person.id if person else None
-    )
-    values = {
-        "full_name": name,
-        "birth_date": getattr(row, "birth_date", None),
-        "phone": phone,
-        "phone_2": phone_2,
-        "zone": getattr(row, "zone", None),
-        "address": getattr(row, "address", None),
-        "latitude": getattr(row, "latitude", None),
-        "longitude": getattr(row, "longitude", None),
-        "father_name": getattr(row, "father_name", None),
-        "skills": getattr(row, "skills", None),
-        "last_visit_date": getattr(row, "last_visit_date", None),
-        "note": getattr(row, "note", None),
-    }
-    if is_boy:
-        values.update(
-            gender=getattr(row, "gender", None),
-            national_id=getattr(row, "national_id", None),
-            issue_flag=bool(getattr(row, "issue_flag", False)),
-        )
-
-    if person is None:
-        person = Person(church_id=row.church_id, **values)
-        db.add(person)
-        db.flush()
-    else:
-        # Keep the directory current when the legacy row is edited. A field
-        # the caller did not supply (None) never erases existing person data.
-        for field, value in values.items():
-            if value is not None:
-                setattr(person, field, value)
-
-    assignment = ensure_assignment(
-        db,
-        person_id=person.id,
-        church_id=row.church_id,
-        role_name=role_name,
-        class_id=class_id,
-    )
-    return person, assignment
-
-
-def sync_user_person(db: Session, user: User) -> int | None:
-    """Backfill ``users.person_id`` from the legacy owner columns."""
-    if user.person_id is None:
-        if getattr(user, "boy_id", None) is not None:
-            user.person_id = person_ids_for_boys(db, [user.boy_id]).get(user.boy_id)
-        elif getattr(user, "teacher_id", None) is not None:
-            user.person_id = person_ids_for_teachers(db, [user.teacher_id]).get(
-                user.teacher_id
-            )
-    return user.person_id
-
-
-def sync_user_assignment(
-    db: Session,
-    user: User,
-    *,
-    role_name: str | None = None,
-    church_id: int | None = None,
-    class_ids: Iterable[int | None] | None = None,
-    is_active: bool = True,
-) -> list[UserAssignment]:
-    """Align a login's active assignment(s) with the legacy account fields."""
-    person_id = sync_user_person(db, user)
-    if person_id is None or church_id is None:
-        return []
-    if role_name is None:
-        role_name = role_name_for_enum(user.role)
-    if role_name is None:
-        return []
-    targets = list(class_ids) if class_ids is not None else [None]
-    return [
-        ensure_assignment(
-            db,
-            person_id=person_id,
-            church_id=church_id,
-            role_name=role_name,
-            class_id=class_id,
-            is_active=is_active,
-        )
-        for class_id in targets
-    ]
-
-
 def deactivate_role_assignments(
     db: Session,
     *,
@@ -1486,210 +1423,3 @@ def deactivate_role_assignments(
     for row in rows:
         if row.class_id not in keep:
             row.is_active = False
-
-
-# ======================================================== group compatibility
-
-
-def group_owner_map(
-    db: Session, class_ids: Iterable[int] | None = None
-) -> dict[int, int]:
-    """``boy_id -> responsible teacher_id`` for the group table.
-
-    ``groups`` is assignment-based now; this derives the legacy person ids the
-    older screens and reports still speak in.
-    """
-    query = db.query(Group.boy_assignment_id, Group.teacher_assignment_id)
-    if class_ids is not None:
-        class_ids = list(class_ids)
-        query = query.join(
-            UserAssignment, Group.teacher_assignment_id == UserAssignment.id
-        ).filter(UserAssignment.class_id.in_(class_ids or [-1]))
-    rows = query.all()
-    if not rows:
-        return {}
-    assignment_ids = {r[0] for r in rows} | {r[1] for r in rows}
-    assignments = {
-        a.id: a
-        for a in db.query(UserAssignment).filter(
-            UserAssignment.id.in_(assignment_ids)
-        ).all()
-    }
-    person_ids = {a.person_id for a in assignments.values()}
-    boy_map = boy_ids_for_persons(db, person_ids)
-    teacher_map = teacher_ids_for_persons(db, person_ids)
-    result: dict[int, int] = {}
-    for boy_assignment_id, teacher_assignment_id in rows:
-        boy_assignment = assignments.get(boy_assignment_id)
-        teacher_assignment = assignments.get(teacher_assignment_id)
-        if boy_assignment is None or teacher_assignment is None:
-            continue
-        boy_id = boy_map.get(boy_assignment.person_id)
-        teacher_id = teacher_map.get(teacher_assignment.person_id)
-        if boy_id is not None and teacher_id is not None:
-            result[boy_id] = teacher_id
-    return result
-
-
-def group_boy_ids_for_teacher(db: Session, teacher_id: int) -> set[int]:
-    """The boys filed under one servant in the follow-up groups table."""
-    teacher_assignments = assignment_ids_for_teachers(db, [teacher_id])
-    if not teacher_assignments:
-        return set()
-    boy_assignments = [
-        row[0]
-        for row in db.query(Group.boy_assignment_id)
-        .filter(Group.teacher_assignment_id.in_(teacher_assignments))
-        .all()
-    ]
-    if not boy_assignments:
-        return set()
-    assignments = {
-        a.id: a
-        for a in db.query(UserAssignment)
-        .filter(UserAssignment.id.in_(boy_assignments))
-        .all()
-    }
-    person_ids = [a.person_id for a in assignments.values()]
-    mapping = boy_ids_for_persons(db, person_ids)
-    return {mapping[p] for p in person_ids if p in mapping}
-
-
-# ========================================================= scope + access
-
-
-def scope_boys(db: Session, query: Query, model, user: User, order_col=None) -> Query:
-    """Boys visible to ``user`` - tenant, class and boy-self all in one place."""
-    query = scope_church(query, model, user)
-    if is_only_boy(user):
-        boy_id = legacy_boy_id_for_user(db, user)
-        if boy_id is None:
-            return query.filter(model.id < 0)
-        return query.filter(model.id == boy_id)
-    ensure_staff(user)
-    class_ids = my_class_ids(db, user)
-    if class_ids is not None:
-        query = query.filter(model.class_id.in_(class_ids))
-    return query.order_by(order_col) if order_col is not None else query
-
-
-def scope_teachers(db: Session, query: Query, user: User) -> Query:
-    """Servants visible to ``user`` - a servant sees only his own row."""
-    query = scope_church(query, Teacher, user)
-    if is_only_boy(user):
-        return query.filter(Teacher.id < 0)
-    ensure_staff(user)
-    roles = effective_role_enums(user)
-    managers = {RoleEnum.ADMIN, RoleEnum.GENERAL_ADMIN, RoleEnum.ABONA}
-    if RoleEnum.TEACHER in roles and not (roles & managers):
-        teacher_id = legacy_teacher_id_for_user(db, user)
-        if teacher_id is None:
-            return query.filter(Teacher.id < 0)
-        return query.filter(Teacher.id == teacher_id)
-    class_ids = my_class_ids(db, user)
-    if class_ids is not None:
-        query = query.filter(Teacher.class_id.in_(class_ids))
-    return query
-
-
-def ensure_boy_access(db: Session, user: User, boy: Boy) -> None:
-    """403 unless ``user`` may touch this boy."""
-    ensure_my_church(db, user, boy.church_id)
-    if is_only_boy(user):
-        if legacy_boy_id_for_user(db, user) != boy.id:
-            deny("You can only view your own record.")
-        return
-    ensure_staff(user)
-    ensure_my_class(db, user, boy.class_id)
-
-
-def ensure_teacher_access(db: Session, user: User, teacher: Teacher) -> None:
-    """403 unless ``user`` may touch this servant."""
-    ensure_my_church(db, user, teacher.church_id)
-    if is_only_boy(user):
-        deny("You do not have access to that servant.")
-    ensure_staff(user)
-    roles = effective_role_enums(user)
-    managers = {RoleEnum.ADMIN, RoleEnum.GENERAL_ADMIN, RoleEnum.ABONA}
-    if RoleEnum.TEACHER in roles and not (roles & managers):
-        if legacy_teacher_id_for_user(db, user) != teacher.id:
-            deny("You can only view your own record.")
-        return
-    if teacher.class_id is not None:
-        ensure_my_class(db, user, teacher.class_id)
-
-
-def ensure_name_free(
-    db: Session,
-    model,
-    field: str,
-    value: str | None,
-    class_id: int | None,
-    label: str = "Record",
-    exclude_id: int | None = None,
-) -> None:
-    """Names are unique *inside a class*, case/space-insensitive."""
-    if value is None:
-        return
-    wanted = normalise_name(value)
-    query = db.query(model).filter(model.class_id == class_id)
-    if exclude_id is not None:
-        query = query.filter(model.id != exclude_id)
-    for row in query.all():
-        if normalise_name(getattr(row, field, "")) == wanted:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"{label}: '{value}' already exists in that class.",
-            )
-
-
-# ==================================================== follow-up annotations
-
-
-def annotate_follow_ups(db: Session, rows: Iterable[FollowUp]) -> list[FollowUp]:
-    """Attach the legacy person ids the response schema still exposes.
-
-    ``teacher_id`` = the visiting servant, ``boy_id`` = the followed-up boy,
-    ``subject_teacher_id`` = the followed-up servant. Subjects are resolved by
-    the assignment's role, so a teacher-subject is never mistaken for a boy.
-    """
-    rows = list(rows)
-    if not rows:
-        return rows
-    assignment_ids = {r.teacher_assignment_id for r in rows} | {
-        r.boy_assignment_id for r in rows
-    }
-    assignments = {
-        a.id: a
-        for a in db.query(UserAssignment)
-        .filter(UserAssignment.id.in_(assignment_ids))
-        .all()
-    }
-    role_ids = {a.role_id for a in assignments.values()}
-    roles = {
-        r.id: r.name
-        for r in db.query(Role).filter(Role.id.in_(role_ids)).all()
-    }
-    person_ids = {a.person_id for a in assignments.values()}
-    boy_map = boy_ids_for_persons(db, person_ids)
-    teacher_map = teacher_ids_for_persons(db, person_ids)
-
-    for row in rows:
-        visitor = assignments.get(row.teacher_assignment_id)
-        subject = assignments.get(row.boy_assignment_id)
-        row.teacher_id = (
-            teacher_map.get(visitor.person_id) if visitor is not None else None
-        )
-        if subject is None:
-            row.boy_id = None
-            row.subject_teacher_id = None
-            continue
-        subject_role = roles.get(subject.role_id)
-        if subject_role == "BOY":
-            row.boy_id = boy_map.get(subject.person_id)
-            row.subject_teacher_id = None
-        else:
-            row.boy_id = None
-            row.subject_teacher_id = teacher_map.get(subject.person_id)
-    return rows
-

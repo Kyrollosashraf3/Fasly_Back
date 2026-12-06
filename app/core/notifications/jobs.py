@@ -37,13 +37,14 @@ from app.core.notifications.service import RECIPIENT_ROLES
 from app.core.notifications.vapid import push_enabled
 from app.db.database import SessionLocal
 from app.core.data.common import group_owner_map
-from app.features.boy.models.boy import Boy
 from app.features.group.models.group import Group
 from app.features.notification.models.notification_inbox import NotificationInbox
 from app.features.notification.models.notification_log import NotificationLog
 from app.features.notification.models.push_device import PushDevice
-from app.features.teacher.models.teacher import Teacher
+from app.features.person.models.person import Person
+from app.features.role.models.role import Role
 from app.features.user.models.user import User
+from app.features.user_assignment.models.user_assignment import UserAssignment
 
 logger = get_logger(__name__)
 

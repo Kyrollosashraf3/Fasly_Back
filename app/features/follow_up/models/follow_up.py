@@ -109,6 +109,20 @@ class FollowUp(Base):
     )
     recorder = relationship("User", back_populates="follow_ups")
 
+    @property
+    def person_id(self) -> int | None:
+        return self.boy_assignment.person_id if self.boy_assignment else None
+
+    @property
+    def boy_name(self) -> str | None:
+        person = self.boy_assignment.person if self.boy_assignment else None
+        return person.full_name if person else None
+
+    @property
+    def teacher_name(self) -> str | None:
+        person = self.teacher_assignment.person if self.teacher_assignment else None
+        return person.full_name if person else None
+
     def __repr__(self) -> str:
         return (
             f"<FollowUp id={self.id} "

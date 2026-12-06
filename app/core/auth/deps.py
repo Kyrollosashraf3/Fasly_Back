@@ -65,8 +65,6 @@ def get_current_user(
             joinedload(User.person)
             .joinedload(Person.assignments)
             .joinedload(UserAssignment.class_),
-            joinedload(User.teacher),
-            joinedload(User.boy),
         )
         .filter(User.id == parsed_id)
         .first()
