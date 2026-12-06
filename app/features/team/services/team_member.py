@@ -1,24 +1,22 @@
-"""Boys assigned to a team through their BOY user assignment."""
+"""Team members: boys and servants alike, through their user assignment."""
 
 from __future__ import annotations
 
 from fastapi import HTTPException, status
-from sqlalchemy.orm import Query
+from sqlalchemy.orm import Query, joinedload
 
 from app.core.data.base import BaseService
 from app.core.data.common import (
-    assignment_ids_for_boys,
-    boy_ids_for_persons,
+    PARTICIPANT_ASSIGNMENT_ROLES,
+    SERVANT_ASSIGNMENT_ROLES,
     commit,
-    ensure_boy_access,
     ensure_manager,
     ensure_staff,
-    get_or_404,
     my_class_ids,
+    resolve_assignment,
     scope_church,
     scoped_team,
 )
-
 from app.features.role.models.role import Role
 from app.features.team.models.team import Team
 from app.features.team.models.team_assignment import TeamAssignment
@@ -30,10 +28,19 @@ from app.features.team.schemas.team_member import (
 )
 from app.features.user_assignment.models.user_assignment import UserAssignment
 
+MEMBER_ROLES = PARTICIPANT_ASSIGNMENT_ROLES + SERVANT_ASSIGNMENT_ROLES
+_TYPE_ROLES = {
+    "boy": PARTICIPANT_ASSIGNMENT_ROLES,
+    "teacher": SERVANT_ASSIGNMENT_ROLES,
+}
+
 
 class TeamMemberService(BaseService):
-    """Compatibility API for boy memberships backed by team_assignments."""
+    """read : every staff login, inside its church/class scope
+    write: managers, inside the same scope
+    """
 
+    # --------------------------------------------------------------- reads
     def query(self) -> Query:
         ensure_staff(self.user)
         query = (
@@ -46,108 +53,114 @@ class TeamMemberService(BaseService):
             )
             .join(UserAssignment, TeamAssignment.assignment_id == UserAssignment.id)
             .join(Role, UserAssignment.role_id == Role.id)
-            .filter(Role.name == "BOY")
+            .filter(Role.name.in_(MEMBER_ROLES))
         )
         mine = my_class_ids(self.db, self.user)
-        return query if mine is None else query.filter(Team.class_id.in_(mine))
+        return query if mine is None else query.filter(Team.class_id.in_(mine or [-1]))
 
     def list(
-        self, team_id: int | None = None, boy_id: int | None = None
+        self,
+        team_id: int | None = None,
+        assignment_id: int | None = None,
+        member_type: str | None = None,
     ) -> list[dict]:
         query = self.query()
         if team_id is not None:
             self._team(team_id)
             query = query.filter(TeamAssignment.team_id == team_id)
-        if boy_id is not None:
-            ids = assignment_ids_for_boys(self.db, [boy_id])
-            query = query.filter(TeamAssignment.assignment_id.in_(ids))
+        if assignment_id is not None:
+            query = query.filter(TeamAssignment.assignment_id == assignment_id)
+        if member_type is not None:
+            roles = _TYPE_ROLES.get(member_type)
+            if roles is None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="member_type must be boy or teacher.",
+                )
+            query = query.filter(Role.name.in_(roles))
         return self._serialize(query.order_by(TeamAssignment.id).all())
 
     def get(self, row_id: int) -> dict:
-        row = self._row(row_id)
-        return self._serialize([row])[0]
+        return self._serialize([self._row(row_id)])[0]
 
+    # -------------------------------------------------------------- writes
     def create(self, data: TeamMemberCreate) -> dict:
         ensure_manager(self.user)
         team = self._team(data.team_id)
-        boy = self._boy(data.boy_id, team)
-        assignment_id = self._assignment_id(boy, team)
+        assignment = self._member(data.assignment_id, team)
+        if self._exists(team.id, assignment.id):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="That member is already in the team.",
+            )
         row = TeamAssignment(
             team_id=team.id,
-            assignment_id=assignment_id,
+            church_id=team.church_id,
+            assignment_id=assignment.id,
         )
         self.db.add(row)
-        commit(self.db, f"Team member add team={team.id} boy={boy.id}")
+        commit(self.db, f"Team member add team={team.id} assignment={assignment.id}")
         return self._serialize([row])[0]
 
     def bulk(self, data: TeamMemberBulkCreate) -> dict:
         ensure_manager(self.user)
         team = self._team(data.team_id)
-        wanted = list(dict.fromkeys(data.boy_ids))
+        wanted = list(dict.fromkeys(data.assignment_ids))
         added = 0
-        for boy_id in wanted:
-            boy = self._boy(boy_id, team)
-            assignment_id = self._assignment_id(boy, team)
-            exists = (
-                self.db.query(TeamAssignment.id)
-                .filter(
-                    TeamAssignment.team_id == team.id,
-                    TeamAssignment.assignment_id == assignment_id,
-                )
-                .first()
-            )
-            if exists is not None:
+        for assignment_id in wanted:
+            assignment = self._member(assignment_id, team)
+            if self._exists(team.id, assignment.id):
                 continue
             self.db.add(
                 TeamAssignment(
                     team_id=team.id,
-                    assignment_id=assignment_id,
+                    church_id=team.church_id,
+                    assignment_id=assignment.id,
                 )
             )
             added += 1
         commit(self.db, f"Team member bulk team={team.id} added={added}")
         return {
             "team_id": team.id,
-            "requested": len(data.boy_ids),
+            "requested": len(wanted),
             "added": added,
-            "skipped": len(data.boy_ids) - added,
+            "skipped": len(wanted) - added,
         }
 
     def update(self, row_id: int, data: TeamMemberUpdate) -> dict:
         row = self._row(row_id)
         ensure_manager(self.user)
-        team = self._team(data.team_id) if data.team_id is not None else self._team(row.team_id)
-        boy_id = data.boy_id
-        if boy_id is None:
-            boy_id = self._serialize([row])[0]["boy_id"]
-        boy = self._boy(boy_id, team)
+        team = self._team(data.team_id if data.team_id is not None else row.team_id)
+        assignment = self._member(
+            data.assignment_id if data.assignment_id is not None else row.assignment_id,
+            team,
+        )
+        if (team.id, assignment.id) != (row.team_id, row.assignment_id) and self._exists(
+            team.id, assignment.id
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="That member is already in the team.",
+            )
         row.team_id = team.id
-        row.assignment_id = self._assignment_id(boy, team)
+        row.church_id = team.church_id
+        row.assignment_id = assignment.id
         commit(self.db, f"Team member update id={row_id}")
         return self._serialize([row])[0]
 
     def unassign(self, data: TeamMemberUnassign) -> dict:
         ensure_manager(self.user)
-        team = self._team(data.team_id) if data.team_id is not None else None
-        removed = 0
-        for boy_id in dict.fromkeys(data.boy_ids):
-            boy = get_or_404(self.db, Boy, boy_id, "Boy")
-            ensure_boy_access(self.db, self.user, boy)
-            assignment_ids = assignment_ids_for_boys(
-                self.db,
-                [boy.id],
-                team.class_id if team is not None else boy.class_id,
-            )
-            query = self.query().filter(
-                TeamAssignment.assignment_id.in_(assignment_ids)
-            )
-            if team is not None:
-                query = query.filter(TeamAssignment.team_id == team.id)
-            for row in query.all():
-                self.db.delete(row)
-                removed += 1
-        commit(self.db, f"Team member unassign removed={removed}")
-        return {"removed": removed}
+        query = self.query().filter(
+            TeamAssignment.assignment_id.in_(list(dict.fromkeys(data.assignment_ids)))
+        )
+        if data.team_id is not None:
+            self._team(data.team_id)
+            query = query.filter(TeamAssignment.team_id == data.team_id)
+        rows = query.all()
+        for row in rows:
+            self.db.delete(row)
+        commit(self.db, f"Team member unassign removed={len(rows)}")
+        return {"removed": len(rows)}
 
     def delete(self, row_id: int) -> None:
         row = self._row(row_id)
@@ -155,6 +168,7 @@ class TeamMemberService(BaseService):
         self.db.delete(row)
         commit(self.db, f"Team member delete id={row_id}")
 
+    # ------------------------------------------------------------- helpers
     def _row(self, row_id: int) -> TeamAssignment:
         row = self.query().filter(TeamAssignment.id == row_id).first()
         if row is None:
@@ -165,71 +179,63 @@ class TeamMemberService(BaseService):
         return row
 
     def _team(self, team_id: int) -> Team:
-        scope = scoped_team(self.db, self.user, team_id)
-        if scope is None:
+        scope = scoped_team(self.db, self.user, team_id)  # 404 if out of scope
+        team = self.db.get(Team, scope.team_id) if scope is not None else None
+        if team is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Team {team_id} not found.",
             )
-        return get_or_404(self.db, Team, scope.team_id, "Team")
+        return team
 
-    def _boy(self, boy_id: int, team: Team) -> Boy:
-        boy = get_or_404(self.db, Boy, boy_id, "Boy")
-        ensure_boy_access(self.db, self.user, boy)
-        if boy.church_id != team.church_id or boy.class_id != team.class_id:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Boy '{boy.boy_name}' is not in that team's church/class.",
-            )
-        return boy
-
-    def _assignment_id(self, boy: Boy, team: Team) -> int:
-        ids = assignment_ids_for_boys(self.db, [boy.id], team.class_id)
-        if not ids:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Boy '{boy.boy_name}' has no assignment in that class.",
-            )
-        assignment = get_or_404(
-            self.db, UserAssignment, ids[0], "Boy assignment"
+    def _member(self, assignment_id: int, team: Team) -> UserAssignment:
+        """An active BOY / servant assignment of the team's own church + class."""
+        assignment = resolve_assignment(
+            self.db,
+            assignment_id,
+            church_id=team.church_id,
+            allowed_roles=MEMBER_ROLES,
+            require_active=True,
+            require_class=True,
+            label="Member assignment",
         )
-        if (
-            assignment.church_id != team.church_id
-            or assignment.class_id != team.class_id
-            or assignment.is_active is False
-        ):
+        if assignment.class_id != team.class_id:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Boy '{boy.boy_name}' has no active assignment in that team.",
+                detail="That assignment is not in the team's class.",
             )
-        return assignment.id
+        return assignment
+
+    def _exists(self, team_id: int, assignment_id: int) -> bool:
+        return (
+            self.db.query(TeamAssignment.id)
+            .filter(
+                TeamAssignment.team_id == team_id,
+                TeamAssignment.assignment_id == assignment_id,
+            )
+            .first()
+            is not None
+        )
 
     def _serialize(self, rows: list[TeamAssignment]) -> list[dict]:
-        if not rows:
-            return []
-        person_ids = [row.assignment.person_id for row in rows]
-        boy_ids = boy_ids_for_persons(self.db, person_ids)
-        missing = [person_id for person_id in person_ids if person_id not in boy_ids]
-        if missing:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="A team assignment has no matching boy record.",
+        out = []
+        for row in rows:
+            a = row.assignment
+            role_name = a.role.name if a.role is not None else ""
+            out.append(
+                {
+                    "id": row.id,
+                    "team_id": row.team_id,
+                    "team_name": row.team.team_name,
+                    "assignment_id": a.id,
+                    "person_id": a.person_id,
+                    "person_name": a.person.full_name,
+                    "role_name": role_name,
+                    "member_type": (
+                        "boy" if role_name in PARTICIPANT_ASSIGNMENT_ROLES else "teacher"
+                    ),
+                    "class_id": a.class_id,
+                    "created_at": row.created_at,
+                }
             )
-        boys = {
-            boy.id: boy
-            for boy in self.db.query(Boy).filter(
-                Boy.id.in_([boy_ids[person_id] for person_id in person_ids])
-            )
-        }
-        return [
-            {
-                "id": row.id,
-                "team_id": row.team_id,
-                "assignment_id": row.assignment_id,
-                "boy_id": boy_ids[row.assignment.person_id],
-                "boy_name": boys[boy_ids[row.assignment.person_id]].boy_name,
-                "team_name": row.team.team_name,
-                "created_at": row.created_at,
-            }
-            for row in rows
-        ]
+        return out

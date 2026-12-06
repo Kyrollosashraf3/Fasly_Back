@@ -13,13 +13,8 @@ from app.features.notification.routes import router as notifications_router
 from app.features.person.routes import router as persons_router
 from app.features.role.routes import router as roles_router
 from app.features.subscription.routes import router as subscriptions_router
-from app.features.servant_trip.routes import (
-    subscriptions_router as servant_trip_subscriptions_router,
-    trips_router as servant_trips_router,
-)
 from app.features.team.routes.team import router as teams_router
 from app.features.team.routes.team_member import router as team_members_router
-from app.features.team.routes.team_teacher import router as team_teachers_router
 from app.features.task_value.routes import router as task_values_router
 from app.features.task.routes import router as tasks_router
 from app.features.teacher_check.routes import router as teacher_checks_router
@@ -37,11 +32,9 @@ __all__ = [
     "groups_router",
     "locations_router",
     "subscriptions_router",
-    "servant_trips_router",
     "servant_trip_subscriptions_router",
     "teams_router",
     "team_members_router",
-    "team_teachers_router",
     "notifications_router",
     "persons_router",
     "roles_router",

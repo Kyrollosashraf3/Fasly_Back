@@ -536,7 +536,7 @@ common.py:
     * ثلاث جداول، كل واحد في ملف لوحده تحت models/ وschemas/ وservices/ وroutes/:
         teams        (church_id + class_id + team_name)  -> /teams
         team_members (team_id + boy_id    + church_id)    -> /team-members
-        team_teachers(team_id + teacher_id + church_id)   -> /team-teachers
+      
       الاسم فريد داخل (الكنيسة، الفصل) بس - فصلين أو كنيستين ممكن يسمّوا
       فريق بنفس الاسم. الخدمة كمان بترفض النسخة نفسها بحالة/مسافات مختلفة (409).
     * الروابط مش حصرية: نفس الولد أو الخادم ممكن يكون في أكتر من فريق.

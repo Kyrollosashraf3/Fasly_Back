@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Query, Session, joinedload
 
 from app.config.logger import get_logger
-#from app.features.attendance.models.attend import Attend
+from app.features.attendance.models.attend import Attend
 from app.features.church.models.church import Church
 from app.features.follow_up.models.follow_up import FollowUp
 from app.features.group.models.group import Group
@@ -23,7 +23,7 @@ from app.features.task_value.models.task_value import TaskValue
 from app.features.teacher_check.models.teacher_check import TeacherCheck
 from app.features.team.models.team import Team
 from app.features.team.models.team_assignment import TeamAssignment
-#from app.features.trip_attendance.models.trip_attendance import TripAttendance
+from app.features.trip_attendance.models.trip_attendance import TripAttendance
 from app.features.user.models.user import User
 from app.features.user_assignment.models.user_assignment import UserAssignment
 from app.models.enums import RoleEnum
@@ -786,6 +786,23 @@ def ensure_boy_access(db: Session, user: User, assignment: UserAssignment) -> No
     if assignment.class_id not in (my_class_ids(db, user) or []):
         deny("You do not have access to that boy.")
 
+def ensure_teacher_access(db: Session, user: User, assignment: UserAssignment) -> None:
+    """403 unless ``user`` may read this servant assignment (a plain teacher sees only himself)."""
+    ensure_my_church(db, user, assignment.church_id)
+    if is_unrestricted(user):
+        return
+    if assignment.person_id == user.person_id:
+        return
+    if is_only_boy(user):
+        deny("You can only view your own record.")
+    ensure_staff(user)
+    if not is_manager(user):
+        deny("You can only view your own record.")
+    if RoleEnum.ABONA in effective_role_enums(user):
+        return
+    if assignment.class_id not in (my_class_ids(db, user) or []):
+        deny("You do not have access to that servant.")
+
 
 def _scope_assignments_by_role(
     db: Session, query: Query, user: User, role_names: Iterable[str]
@@ -822,6 +839,12 @@ def scope_teachers(db: Session, query: Query, user: User) -> Query:
     if not (roles & {RoleEnum.ADMIN, RoleEnum.GENERAL_ADMIN, RoleEnum.ABONA, RoleEnum.SUPER_ADMIN}):
         query = query.filter(UserAssignment.person_id == (user.person_id or -1))
     return query
+
+
+_AR_MARKS = re.compile(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]")  # تشكيل + تطويل
+_AR_FOLD = str.maketrans(
+    {"أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا", "ى": "ي", "ئ": "ي", "ة": "ه"}
+)
 
 def normalise(value: Any) -> str:
     """Search key with Arabic spelling folded (alef/ya/ta-marbuta variants,
@@ -874,22 +897,6 @@ def person_id_for_user(db: Session, user: User) -> int | None:
     return user.person_id
 
 
-
-def ensure_boy_access(db: Session, user: User, assignment: UserAssignment) -> None:
-    """403 unless ``user`` may read this BOY assignment (the "boy" of the new schema)."""
-    ensure_my_church(db, user, assignment.church_id)
-    if is_unrestricted(user):
-        return
-    if assignment.person_id == user.person_id:
-        return  # anyone may open his own file
-    if is_only_boy(user):
-        deny("You can only view your own record.")
-    ensure_staff(user)
-    if RoleEnum.ABONA in effective_role_enums(user):
-        return
-    mine = my_class_ids(db, user) or []
-    if assignment.class_id not in mine:
-        deny("You do not have access to that boy.")
 
 
 
