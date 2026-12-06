@@ -10,25 +10,39 @@ Score (servant performance) = sum of trues per teacher-check:
 Everything is grouped by ``class_id`` - a class name never enters an
 aggregation, so historical rows keep counting for the class they were
 recorded in even after boys are promoted.
+
+A "boy" here is an active BOY ``user_assigns`` row and a "servant" an active
+TEACHER/ADMIN one. Every ``boy_id`` / ``teacher_id`` in the payloads is that
+assignment id (the response keys are unchanged so the frontend keeps working).
 """
 
+from __future__ import annotations
+
+from dataclasses import dataclass
 from datetime import date, timedelta
 
 from fastapi import HTTPException
+from sqlalchemy.orm import joinedload
 
 from app.config.logger import get_logger
 from app.core.data.base import BaseService
 from app.core.data.common import (
     annotate_follow_ups,
-    assignment_ids_for_boys,
-    boy_ids_for_persons,
+    assignment_ids_for_person,
+    assignment_rows,
     ensure_boy_access,
     ensure_my_church,
-    ensure_roles,
+    ensure_staff,
     get_or_404,
     group_boy_ids_for_teacher,
+    group_owner_map,
+    has_role,
+    is_manager,
+    is_only_boy,
     is_past_friday,
     my_class_ids,
+    normalise,
+    resolve_assignment,
     scope_attendance,
     scope_boys,
     scope_checks,
@@ -36,19 +50,16 @@ from app.core.data.common import (
     scope_follow_ups,
     scope_teachers,
 )
-from app.features.boy.names import normalise
 from app.features.attendance.models.attend import Attend
-
-from app.features.role.models.role import Role
-from app.features.user_assignment.models.user_assignment import UserAssignment
-from app.models.enums import GenderEnum, RoleEnum
 from app.features.follow_up.models.follow_up import FollowUp
-from app.features.group.models.group import Group
+from app.features.person.models.person import Person
+from app.features.role.models.role import Role
 from app.features.school_class.models.school_class import SchoolClass
-
-from app.features.teacher_check.models.teacher_check import TeacherCheck
 from app.features.task.models.task import Task
 from app.features.task_value.models.task_value import TaskValue
+from app.features.teacher_check.models.teacher_check import TeacherCheck
+from app.features.user_assignment.models.user_assignment import UserAssignment
+from app.models.enums import GenderEnum, RoleEnum
 
 logger = get_logger(__name__)
 
@@ -62,16 +73,56 @@ def _pct(present: int, total: int) -> float:
 
 
 def _attend_boy_id(attend: Attend) -> int | None:
-    """The boy id this assignment-based attendance row belongs to.
-
-    ``_attends`` resolves it through the person/phone mapping and stores it on
-    the loaded row; direct queries in this module use the same attribute.
-    """
-    return getattr(attend, "_boy_id", None)
+    """The boy (BOY assignment) an attendance row belongs to."""
+    return attend.user_assignment_id
 
 
 def _iso(value: date | None) -> str | None:
     return value.isoformat() if value else None
+
+
+def _age(birth_date: date | None) -> int | None:
+    if birth_date is None:
+        return None
+    today = date.today()
+    return today.year - birth_date.year - (
+        (today.month, today.day) < (birth_date.month, birth_date.day)
+    )
+
+
+@dataclass(frozen=True)
+class _Member:
+    """A boy or a servant as the arithmetic below sees him.
+
+    ``id`` is the assignment id; the personal columns come from ``persons``.
+    """
+
+    id: int
+    person_id: int
+    class_id: int | None
+    name: str
+    birth_date: date | None
+    phone: str | None
+    phone_2: str | None
+    last_visit_date: date | None
+
+    @classmethod
+    def of(cls, assignment: UserAssignment) -> "_Member":
+        person = assignment.person
+        return cls(
+            id=assignment.id,
+            person_id=person.id,
+            class_id=assignment.class_id,
+            name=person.full_name or "",
+            birth_date=person.birth_date,
+            phone=person.phone,
+            phone_2=person.phone_2,
+            last_visit_date=person.last_visit_date,
+        )
+
+    @property
+    def age(self) -> int | None:
+        return _age(self.birth_date)
 
 
 def _season_start() -> date:
@@ -147,7 +198,6 @@ def _trailing_streak(
                 break
         return n
 
-    # Build a presence map from recorded rows
     by_date: dict[date, bool] = {r.date: r.present for r in history}
     # Walk completed sessions backwards, anchored at the most recent session
     # completed for this boy's own class (not a global Friday).
@@ -218,8 +268,6 @@ class DashboardService(BaseService):
     def _classes(self):
         """The class catalogue this login may see.
 
-        A class amin is pinned to his own class, a stage amin to the classes
-        assigned to him, and a super admin sees every class.
         The filter is on ``SchoolClass.id`` (its own PK) - there is no
         ``classes.class_id`` column.
         """
@@ -262,21 +310,32 @@ class DashboardService(BaseService):
             )
         return lo, hi
 
-    def _boys(self) -> list[Boy]:
-        return self._boys_query().all()
+    # --------------------------------------------------------------- sources
+    def _boys(self) -> list[_Member]:
+        """Active BOY assignments this login may see."""
+        rows = (
+            scope_boys(self.db, self.db.query(UserAssignment), self.user)
+            .order_by(UserAssignment.id)
+            .all()
+        )
+        return [_Member.of(a) for a in rows if a.person is not None]
 
-    def _boys_query(self):
-        return scope_boys(self.db, self.db.query(Boy), Boy, self.user, Boy.id)
+    def _teachers(self) -> list[_Member]:
+        """Servant assignments this login may see (a boy's login never gets here)."""
+        if is_only_boy(self.user):
+            return []
+        try:
+            query = scope_teachers(self.db, self.db.query(UserAssignment), self.user)
+        except HTTPException:
+            return []
+        return [_Member.of(a) for a in query.all() if a.person is not None]
+
+    def _teachers_by_id(self) -> dict[int, str]:
+        return {t.id: t.name for t in self._teachers()}
 
     def _attends(self) -> list[Attend]:
-        """Past-Friday attendance rows that belong to a boy in this view.
-
-        Attendance hangs off ``user_assignments``; the boy dashboards still
-        group by boy, so each row is resolved through its assignment person and
-        the shared phone handle. Rows for a person with no matching boy are not
-        part of these boy-centric numbers.
-        """
-        rows = [
+        """Past-Friday attendance rows of BOY assignments in this view."""
+        return [
             row
             for row in scope_attendance(
                 self.db, self.db.query(Attend), self.user
@@ -286,20 +345,10 @@ class DashboardService(BaseService):
             and row.user_assignment.role is not None
             and row.user_assignment.role.name == "BOY"
         ]
-        person_ids = {row.user_assignment.person_id for row in rows}
-        boy_by_person = boy_ids_for_persons(self.db, person_ids)
-        out: list[Attend] = []
-        for row in rows:
-            boy_id = boy_by_person.get(row.user_assignment.person_id)
-            if boy_id is None:
-                continue
-            row._boy_id = boy_id
-            out.append(row)
-        return out
 
     def _checks(self) -> list[TeacherCheck]:
         """A boy's login never reaches the servant review sheet."""
-        if self.user.role == RoleEnum.USER:
+        if is_only_boy(self.user):
             return []
         try:
             query = scope_checks(self.db, self.db.query(TeacherCheck), self.user)
@@ -307,22 +356,9 @@ class DashboardService(BaseService):
             return []
         return [row for row in query.all() if is_past_friday(row.date)]
 
-    def _teachers(self) -> list[Teacher]:
-        """Servants this login may see (a boy's login never gets here)."""
-        if self.user.role == RoleEnum.USER:
-            return []
-        try:
-            query = scope_teachers(self.db, self.db.query(Teacher), self.user)
-        except HTTPException:
-            return []
-        return query.all()
-
-    def _teachers_by_id(self) -> dict[int, str]:
-        return {t.id: t.teacher_name for t in self._teachers()}
-
     def _follow_ups(self) -> list[FollowUp]:
         """Follow-up contacts this login may see (a boy's login never gets here)."""
-        if self.user.role == RoleEnum.USER:
+        if is_only_boy(self.user):
             return []
         try:
             query = scope_follow_ups(self.db, self.db.query(FollowUp), self.user)
@@ -363,8 +399,7 @@ class DashboardService(BaseService):
             return True
 
         # Narrow every source row to the classes in scope first, so the class
-        # picker really drives the whole page: a super admin who selected one
-        # class no longer sees counts summed over every class.
+        # picker really drives the whole page.
         boys = [b for b in self._boys() if b.class_id in class_set]
         scoped_attends = [a for a in self._attends() if a.class_id in class_set]
         attends = [a for a in scoped_attends if in_range(a.date)]
@@ -379,7 +414,7 @@ class DashboardService(BaseService):
         ]
 
         boys_by_id = {b.id: b for b in boys}
-        teachers_by_id = {t.id: t.teacher_name for t in teachers}
+        teachers_by_id = {t.id: t.name for t in teachers}
         histories = self._histories(attends)
 
         # The streak list can be measured over its own Friday range, so it keeps
@@ -485,11 +520,25 @@ class DashboardService(BaseService):
         return group_boy_ids_for_teacher(self.db, teacher_assignment_ids)
 
     def my_performance(self) -> dict:
+        """The numbers the home screen is built on, for whoever is looking.
+
+        A servant is measured on his own group and his own reviews; a class
+        amin on his whole class; the general amin on every class. Two windows
+        come back from one read - the last 7 days and the church year so far -
+        so the screen never asks twice.
+
+        Denominators are the honest ones: a servant's season ratios come from
+        his own review sheet - ticks over the Fridays that have one - while an
+        amin's attendance ratio is boys times the Fridays that actually have
+        records, and coverage is the boys reached at least once.
+        """
         classes = self._scope_classes(None)
         class_set = set(classes)
 
         # A plain servant is measured on his own group; managers on their scope.
-        is_servant_view = has_role(self.user, RoleEnum.TEACHER) and not is_manager(self.user)
+        is_servant_view = has_role(self.user, RoleEnum.TEACHER) and not is_manager(
+            self.user
+        )
         teacher_assignment_ids = (
             assignment_ids_for_person(
                 self.db,
@@ -507,21 +556,17 @@ class DashboardService(BaseService):
 
         boys = [
             b
-            for b in self._boys()          # BOY assignments now
-            if b.class_id in class_set
-            and (group_ids is None or b.id in group_ids)
+            for b in self._boys()
+            if b.class_id in class_set and (group_ids is None or b.id in group_ids)
         ]
         boy_ids = {b.id for b in boys}
-        attends = [a for a in self._attends() if a.user_assignment_id in boy_ids]
+        attends = [a for a in self._attends() if _attend_boy_id(a) in boy_ids]
         checks = [c for c in self._checks() if c.class_id in class_set]
         follow_ups = [
             f
             for f in self._follow_ups()
             if f.class_id in class_set
-            and (
-                not is_servant_view
-                or f.teacher_assignment_id in teacher_assignment_ids
-            )
+            and (not is_servant_view or f.teacher_assignment_id in teacher_assignment_ids)
         ]
         servants = [t for t in self._teachers() if t.class_id in class_set]
 
@@ -534,7 +579,7 @@ class DashboardService(BaseService):
             # attendance rows: the home screen then reads exactly what the
             # servants' performance table reads for him.
             self._own_scorecard(checks, follow_ups, season_from)
-            if teacher_id
+            if is_servant_view
             # An amin's card is the boys performance page's own arithmetic -
             # per-class completed Fridays, session-aware absence - so the two
             # screens cannot disagree about the same church year.
@@ -544,7 +589,7 @@ class DashboardService(BaseService):
         # The set behind the week coverage ratio is bookkeeping, not payload.
         week.pop("reached")
 
-        if teacher_id:
+        if is_servant_view:
             kind = "group"
         elif len(classes) == 1:
             kind = "class"
@@ -555,7 +600,12 @@ class DashboardService(BaseService):
             "scope": {
                 "kind": kind,
                 "class_id": classes[0] if len(classes) == 1 else None,
-                "teacher_id": teacher_id,
+                "teacher_id": (
+                    teacher_assignment_ids[0]
+                    if len(teacher_assignment_ids) == 1
+                    else None
+                ),
+                "teacher_assignment_ids": teacher_assignment_ids,
                 "boys": len(boys),
                 "servants": len(servants),
                 "season_from": _iso(season_from),
@@ -601,9 +651,11 @@ class DashboardService(BaseService):
         meeting = sum(1 for c in filled if c.teachers_meeting)
 
         logged = [
-            f for f in follow_ups if inside(f.action_date) and f.boy_id is not None
+            f
+            for f in follow_ups
+            if inside(f.action_date) and f.boy_assignment_id is not None
         ]
-        reached = {f.boy_id for f in logged}
+        reached = {f.boy_assignment_id for f in logged}
         followed = sum(1 for b in boys if b.id in reached)
 
         return {
@@ -661,7 +713,7 @@ class DashboardService(BaseService):
             "follow_ups": sum(
                 1
                 for f in follow_ups
-                if inside(f.action_date) and f.boy_id is not None
+                if inside(f.action_date) and f.boy_assignment_id is not None
             ),
         }
 
@@ -691,9 +743,9 @@ class DashboardService(BaseService):
             for f in follow_ups
             if f.action_date is not None
             and season_from <= f.action_date <= today
-            and f.boy_id is not None
+            and f.boy_assignment_id is not None
         ]
-        reached = {f.boy_id for f in season_follow}
+        reached = {f.boy_assignment_id for f in season_follow}
         followed_boys = sum(1 for b in boys if b.id in reached)
         pending_boys = max(0, len(boys) - followed_boys)
 
@@ -717,8 +769,6 @@ class DashboardService(BaseService):
 
     # ---------------- today check ----------------
     def today_check_tasks(self, class_id: int) -> list[dict]:
-        from app.core.data.common import ensure_staff
-
         ensure_staff(self.user)
         school_class = get_or_404(self.db, SchoolClass, class_id, "Class")
         ensure_my_church(self.db, self.user, school_class.church_id)
@@ -756,8 +806,6 @@ class DashboardService(BaseService):
         This read-only page intentionally lets every servant inspect every class;
         the rest of the dashboard keeps its usual class scope.
         """
-        from app.core.data.common import ensure_staff
-
         ensure_staff(self.user)
         school_class = get_or_404(self.db, SchoolClass, class_id, "Class")
         ensure_my_church(self.db, self.user, school_class.church_id)
@@ -767,9 +815,17 @@ class DashboardService(BaseService):
 
         check_date = _last_friday_passed()
         boys = (
-            self.db.query(Boy)
-            .filter(Boy.class_id == class_id, Boy.gender == gender)
-            .order_by(Boy.boy_name)
+            self.db.query(UserAssignment)
+            .join(Person, Person.id == UserAssignment.person_id)
+            .join(Role, Role.id == UserAssignment.role_id)
+            .options(joinedload(UserAssignment.person))
+            .filter(
+                UserAssignment.class_id == class_id,
+                UserAssignment.is_active.is_(True),
+                Role.name == "BOY",
+                Person.gender == gender,
+            )
+            .order_by(Person.full_name)
             .all()
         )
         attends = (
@@ -783,28 +839,13 @@ class DashboardService(BaseService):
             )
             .all()
         )
-        person_ids = {
-            attend.user_assignment.person_id
-            for attend in attends
-            if attend.user_assignment is not None
-        }
-        boy_by_person = boy_ids_for_persons(self.db, person_ids)
-        attendance_by_boy = {
-            boy_by_person[attend.user_assignment.person_id]: attend
-            for attend in attends
-            if attend.user_assignment is not None
-            and attend.user_assignment.person_id in boy_by_person
-        }
-        recited_person_ids = {
+        attendance_by_boy = {a.user_assignment_id: a for a in attends}
+        recited_boy_ids = {
             int(row[0])
-            for row in self.db.query(UserAssignment.person_id)
-            .join(TaskValue, TaskValue.boy_assignment_id == UserAssignment.id)
+            for row in self.db.query(TaskValue.boy_assignment_id)
             .filter(TaskValue.task_id == task_id)
             .all()
         }
-        recited_boy_ids = set(
-            boy_ids_for_persons(self.db, recited_person_ids).values()
-        )
 
         rows = []
         for boy in boys:
@@ -815,7 +856,7 @@ class DashboardService(BaseService):
             rows.append(
                 {
                     "boy_id": boy.id,
-                    "boy_name": boy.boy_name,
+                    "boy_name": boy.person.full_name,
                     "complete": present and liturgy and recited,
                     "present": present,
                     "liturgy": liturgy,
@@ -840,6 +881,7 @@ class DashboardService(BaseService):
             "boys": rows,
         }
 
+    # ---------------- arithmetic helpers ----------------
     @staticmethod
     def _histories(attends: list) -> dict:
         """Per-boy records sorted by date (ascending)."""
@@ -871,11 +913,13 @@ class DashboardService(BaseService):
     ) -> dict:
         """Who logged / received a follow-up inside the period, grouped by class.
 
-        ``kind`` is ``"boy"`` (people are boys, keyed by ``boy_id``) or
-        ``"teacher"`` (people are servants, keyed by ``teacher_id``).
+        ``kind`` is ``"boy"`` (people are boys, keyed by their BOY assignment)
+        or ``"teacher"`` (people are servants, keyed by the servant assignment
+        that recorded the follow-up).
         """
         person_fk = "boy_id" if kind == "boy" else "teacher_id"
         name_key = "boy_name" if kind == "boy" else "teacher_name"
+        follow_attr = "boy_assignment_id" if kind == "boy" else "teacher_assignment_id"
         recent = [
             f
             for f in follow_ups
@@ -883,7 +927,7 @@ class DashboardService(BaseService):
         ]
         by_person: dict = {}
         for f in recent:
-            key = getattr(f, person_fk)
+            key = getattr(f, follow_attr)
             if key is None:
                 continue
             by_person.setdefault(key, []).append(f)
@@ -891,10 +935,10 @@ class DashboardService(BaseService):
         done = self._empty_groups(classes)
         todo = self._empty_groups(classes)
         for p in people:
-            rows = by_person.get(getattr(p, "id"), [])
+            rows = by_person.get(p.id, [])
             entry = {
                 person_fk: p.id,
-                name_key: getattr(p, name_key),
+                name_key: p.name,
                 "class_id": p.class_id,
             }
             if rows:
@@ -928,7 +972,7 @@ class DashboardService(BaseService):
                 late.setdefault(p.class_id, []).append(
                     {
                         person_fk: p.id,
-                        name_key: getattr(p, name_key),
+                        name_key: p.name,
                         "class_id": p.class_id,
                         "last_visit_date": _iso(last),
                         "days": (date.today() - last).days if last else None,
@@ -1033,7 +1077,7 @@ class DashboardService(BaseService):
     @staticmethod
     def _boy_name(boys_by_id: dict, boy_id) -> str:
         boy = boys_by_id.get(boy_id)
-        return boy.boy_name if boy is not None and boy.boy_name else "—"
+        return boy.name if boy is not None and boy.name else "—"
 
     def _boy_class(self, boys_by_id: dict, boy_id, fallback: int | None = None):
         boy = boys_by_id.get(boy_id)
@@ -1108,7 +1152,7 @@ class DashboardService(BaseService):
             absent.append(
                 {
                     "boy_id": b.id,
-                    "boy_name": b.boy_name or "—",
+                    "boy_name": b.name or "—",
                     "class_id": b.class_id,
                     "date": _iso(session),
                 }
@@ -1162,7 +1206,7 @@ class DashboardService(BaseService):
                 groups[c].append(
                     {
                         "boy_id": b.id,
-                        "boy_name": b.boy_name or "—",
+                        "boy_name": b.name or "—",
                         "absent_count": n_abs,
                         "present_count": n_present,
                         "percent": _pct(n_present, n_sessions),
@@ -1180,14 +1224,16 @@ class DashboardService(BaseService):
         """Per-servant true-counts, sorted by score desc then name.
 
         Score = attend + prepare + liturgy + follow + teachers_meeting (max 5).
+        ``teacher_id`` in the payload is the servant's assignment id.
         """
         servants: dict = {}
         for r in checks:
+            key = r.teacher_assignment_id
             s = servants.setdefault(
-                r.teacher_id,
+                key,
                 {
-                    "teacher_id": r.teacher_id,
-                    "teacher_name": teachers_by_id.get(r.teacher_id, "—"),
+                    "teacher_id": key,
+                    "teacher_name": teachers_by_id.get(key, "—"),
                     "class_id": r.class_id,
                     "score": 0,
                     "checks": 0,
@@ -1231,6 +1277,17 @@ class DashboardService(BaseService):
             return birth_date.month == today.month
         return abs(cls._birthday_offset(birth_date, today)) <= 7
 
+    def _servant_names_for_boys(self, boys: list[_Member]) -> dict[int, str]:
+        """``boy assignment id -> his group servant's name``."""
+        owners = group_owner_map(self.db)
+        wanted = {owners[b.id] for b in boys if b.id in owners}
+        rows = assignment_rows(self.db, wanted)
+        return {
+            boy_id: rows[teacher_id].person.full_name
+            for boy_id, teacher_id in owners.items()
+            if teacher_id in rows and rows[teacher_id].person is not None
+        }
+
     def birthdays(
         self,
         kind: str = "boys",
@@ -1243,8 +1300,6 @@ class DashboardService(BaseService):
         A teacher only ever sees boys. Every row carries the contact phones,
         attendance %, mass % and - for a boy - his responsible servant.
         """
-        from app.core.data.common import ensure_staff
-
         ensure_staff(self.user)
 
         classes = self._scope_classes(class_id)
@@ -1254,7 +1309,7 @@ class DashboardService(BaseService):
 
         want_boys = kind in ("boys", "all")
         want_teachers = kind in ("teachers", "all")
-        if self.user.role == RoleEnum.TEACHER:
+        if not is_manager(self.user):
             # A servant only sees boys, whatever he asked for.
             want_teachers = False
 
@@ -1265,9 +1320,13 @@ class DashboardService(BaseService):
             for a in self._attends():
                 if a.class_id in class_set:
                     attends_by_boy.setdefault(_attend_boy_id(a), []).append(a)
-            for b in self._boys():
-                if b.class_id not in class_set or b.birth_date is None:
-                    continue
+            boys = [
+                b
+                for b in self._boys()
+                if b.class_id in class_set and b.birth_date is not None
+            ]
+            servant_names = self._servant_names_for_boys(boys)
+            for b in boys:
                 if not self._in_birthday_window(b.birth_date, window, today, month):
                     continue
                 recs = attends_by_boy.get(b.id, [])
@@ -1277,7 +1336,7 @@ class DashboardService(BaseService):
                     {
                         "kind": "boy",
                         "id": b.id,
-                        "name": b.boy_name,
+                        "name": b.name,
                         "birth_date": _iso(b.birth_date),
                         "next_birthday": self._birthday_occurrence(
                             b.birth_date, today.year
@@ -1288,7 +1347,7 @@ class DashboardService(BaseService):
                         "phone_2": b.phone_2,
                         "class_id": b.class_id,
                         "class_name": labels.get(b.class_id),
-                        "servant_name": b.teacher_name,
+                        "servant_name": servant_names.get(b.id),
                         "attendance_percent": _pct(present, len(recs)),
                         "liturgy_percent": _pct(liturgy, len(recs)),
                     }
@@ -1298,7 +1357,7 @@ class DashboardService(BaseService):
             checks_by_teacher: dict[int, list] = {}
             for c in self._checks():
                 if c.class_id in class_set:
-                    checks_by_teacher.setdefault(c.teacher_id, []).append(c)
+                    checks_by_teacher.setdefault(c.teacher_assignment_id, []).append(c)
             for t in self._teachers():
                 if (
                     t.class_id is None
@@ -1315,7 +1374,7 @@ class DashboardService(BaseService):
                     {
                         "kind": "teacher",
                         "id": t.id,
-                        "name": t.teacher_name,
+                        "name": t.name,
                         "birth_date": _iso(t.birth_date),
                         "next_birthday": self._birthday_occurrence(
                             t.birth_date, today.year
@@ -1347,14 +1406,6 @@ class DashboardService(BaseService):
         }
 
     # ---------------- boy drill-down ----------------
-    def _age(self, birth_date: date | None) -> int | None:
-        if birth_date is None:
-            return None
-        today = date.today()
-        return today.year - birth_date.year - (
-            (today.month, today.day) < (birth_date.month, birth_date.day)
-        )
-
     def boy_profile(self, boy_id: int) -> dict:
         """One boy's file. ``boy_id`` is the boy's BOY assignment id."""
         assignment = resolve_assignment(
@@ -1397,7 +1448,8 @@ class DashboardService(BaseService):
         session_dates = _completed_sessions(class_attends, boy_class_ids)
         by_date_rec = {r.date: r for r in recs}
         present_sessions = sum(
-            1 for d in session_dates
+            1
+            for d in session_dates
             if by_date_rec.get(d) and by_date_rec[d].present
         )
         total_sessions = len(session_dates)
@@ -1414,7 +1466,7 @@ class DashboardService(BaseService):
                 "boy_name": person.full_name,
                 "gender": getattr(gender, "value", gender),
                 "birth_date": _iso(person.birth_date),
-                "age": self._age(person.birth_date),
+                "age": _age(person.birth_date),
                 "phone": person.phone,
                 "phone_2": person.phone_2,
                 "zone": person.zone,
@@ -1442,7 +1494,7 @@ class DashboardService(BaseService):
             "notes": notes,
             "season": season,
             "session_dates": sorted(d.isoformat() for d in session_dates),
-            "followups": self._boy_followups(assignment.id),
+            "followups": self._boy_followups(assignment.person_id),
         }
 
     @staticmethod
@@ -1469,7 +1521,7 @@ class DashboardService(BaseService):
             # for a session that was taken without him.
             record = by_date.get(d)
             if session_dates is not None and d not in session_dates:
-                # Not a completed session — show as "pending", not absent
+                # Not a completed session - show as "pending", not absent
                 fridays.append(
                     {
                         "id": record.id if record else None,
@@ -1498,14 +1550,16 @@ class DashboardService(BaseService):
             "fridays": fridays,
         }
 
-    def _boy_followups(self, boy_id: int) -> list[dict]:
-        """Follow-up log for one boy, newest first.
+    def _boy_followups(self, person_id: int) -> list[dict]:
+        """Follow-up log for one boy (all his BOY assignments), newest first.
 
         Every servant's rows are in here, not only the reader's - this is the
         boy's own history - and ``teacher_name`` says who wrote each line. A boy
         login gets the date and the kind, never which servant came to his house.
         """
-        assignment_ids = assignment_ids_for_boys(self.db, [boy_id])
+        assignment_ids = assignment_ids_for_person(
+            self.db, person_id, role_names=("BOY",)
+        )
         if not assignment_ids:
             return []
         recs = (
@@ -1515,26 +1569,20 @@ class DashboardService(BaseService):
             .all()
         )
         annotate_follow_ups(self.db, recs)
-        teacher_ids = {
-            record.teacher_id for record in recs if record.teacher_id is not None
-        }
-        names = (
-            {
-                teacher_id: name
-                for teacher_id, name in self.db.query(
-                    Teacher.id, Teacher.teacher_name
-                ).filter(Teacher.id.in_(teacher_ids))
-            }
-            if teacher_ids
-            else {}
-        )
-        tell_who = self.user.role != RoleEnum.USER
+        tell_who = not is_only_boy(self.user)
+
+        def servant_name(record: FollowUp) -> str | None:
+            teacher = record.teacher_assignment
+            if not tell_who or teacher is None or teacher.person is None:
+                return None
+            return teacher.person.full_name
+
         return [
             {
                 "id": r.id,
                 "action_date": _iso(r.action_date),
-                "teacher_id": r.teacher_id,
-                "teacher_name": names.get(r.teacher_id) if tell_who else None,
+                "teacher_id": r.teacher_assignment_id,
+                "teacher_name": servant_name(r),
                 "status": r.status.value,
                 "note": r.note,
             }

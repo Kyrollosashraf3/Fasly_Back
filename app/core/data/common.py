@@ -692,57 +692,145 @@ def annotate_follow_ups(db: Session, records: Iterable[FollowUp]) -> list[Follow
             _ = record.teacher_assignment.person
     return rows
 
-"""
-def ensure_assignment_not_referenced(db: Session, assignment_id: int) -> None:
-   
-    checks = [
-        ("attendance", Attend, Attend.user_assignment_id == assignment_id),
-        (
-            "follow-up",
-            FollowUp,
-            or_(
-                FollowUp.boy_assignment_id == assignment_id,
-                FollowUp.teacher_assignment_id == assignment_id,
-            ),
-        ),
-        (
-            "group",
-            Group,
-            or_(
-                Group.boy_assignment_id == assignment_id,
-                Group.teacher_assignment_id == assignment_id,
-            ),
-        ),
-        ("task recitation", TaskValue, TaskValue.boy_assignment_id == assignment_id),
-        ("teacher check", TeacherCheck, TeacherCheck.teacher_assignment_id == assignment_id),
-        (
-            "subscription",
-            Subscription,
-            or_(
-                Subscription.boy_assignment_id == assignment_id,
-                Subscription.teacher_assignment_id == assignment_id,
-            ),
-        ),
-        (
-            "trip attendance",
-            TripAttendance,
-            or_(
-                TripAttendance.boy_assignment_id == assignment_id,
-                TripAttendance.teacher_assignment_id == assignment_id,
-            ),
-        ),
-        ("team membership", TeamAssignment, TeamAssignment.assignment_id == assignment_id),
-    ]
-    for label, model, expr in checks:
-        if db.query(model.id).filter(expr).first() is not None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=(
-                    f"Cannot delete assignment {assignment_id}: referenced by {label} records. "
-                    "Deactivate it (is_active=false) instead."
-                ),
-            )
-"""
+# ============================ dashboard / shape helpers ============================
+
+
+def person_id_for_user(db: Session, user: User) -> int | None:
+    return user.person_id
+
+
+def ensure_person_in_scope(db: Session, user: User, person: Person) -> None:
+    ensure_person_access(db, user, person)
+
+
+def assignment_ids_for_boys(
+    db: Session,
+    person_ids: Iterable[int],
+    class_id: int | None = None,
+    role_name: str | None = "BOY",
+    *,
+    church_id: int | None = None,
+) -> list[int]:
+    return assignment_ids_for_people(
+        db,
+        person_ids,
+        role_names=(role_name,) if role_name else PARTICIPANT_ASSIGNMENT_ROLES,
+        class_id=class_id,
+        church_id=church_id,
+    )
+
+
+def assignment_ids_for_teachers(
+    db: Session,
+    person_ids: Iterable[int],
+    class_id: int | None = None,
+    role_name: str | None = None,
+    *,
+    church_id: int | None = None,
+) -> list[int]:
+    return assignment_ids_for_people(
+        db,
+        person_ids,
+        role_names=(role_name,) if role_name else SERVANT_ASSIGNMENT_ROLES,
+        class_id=class_id,
+        church_id=church_id,
+    )
+
+
+def boy_ids_for_persons(
+    db: Session,
+    person_ids: Iterable[int],
+    class_id: int | None = None,
+    *,
+    church_id: int | None = None,
+) -> dict[int, int]:
+    """``person_id -> BOY assignment id`` (lowest id wins; pass class_id if it matters)."""
+    return person_assignment_map(
+        db,
+        person_ids,
+        role_names=PARTICIPANT_ASSIGNMENT_ROLES,
+        class_id=class_id,
+        church_id=church_id,
+    )
+
+
+def group_boy_ids_for_teacher(
+    db: Session, teacher_assignment_ids: int | Iterable[int]
+) -> set[int]:
+    """BOY assignment ids in one or more servants' follow-up groups."""
+    if isinstance(teacher_assignment_ids, int):
+        teacher_assignment_ids = [teacher_assignment_ids]
+    ids = {int(t) for t in teacher_assignment_ids if t is not None}
+    if not ids:
+        return set()
+    return {
+        int(row[0])
+        for row in db.query(Group.boy_assignment_id)
+        .filter(Group.teacher_assignment_id.in_(ids))
+        .all()
+    }
+
+
+def ensure_boy_access(db: Session, user: User, assignment: UserAssignment) -> None:
+    """403 unless ``user`` may read this BOY assignment (the "boy" of the new schema)."""
+    ensure_my_church(db, user, assignment.church_id)
+    if is_unrestricted(user):
+        return
+    if assignment.person_id == user.person_id:
+        return
+    if is_only_boy(user):
+        deny("You can only view your own record.")
+    ensure_staff(user)
+    if RoleEnum.ABONA in effective_role_enums(user):
+        return
+    if assignment.class_id not in (my_class_ids(db, user) or []):
+        deny("You do not have access to that boy.")
+
+
+def _scope_assignments_by_role(
+    db: Session, query: Query, user: User, role_names: Iterable[str]
+) -> Query:
+    """``query`` must be ``db.query(UserAssignment)``; returns active rows of those
+    roles inside the caller's church/class scope (person is eager-loaded)."""
+    query = (
+        scope_church(query, UserAssignment, user)
+        .join(Role, UserAssignment.role_id == Role.id)
+        .options(joinedload(UserAssignment.person))
+        .filter(
+            Role.name.in_(list(role_names)),
+            UserAssignment.is_active.is_(True),
+        )
+    )
+    if is_only_boy(user):
+        return query.filter(UserAssignment.person_id == (user.person_id or -1))
+    ensure_staff(user)
+    class_ids = my_class_ids(db, user)
+    if class_ids is None:
+        return query
+    return query.filter(UserAssignment.class_id.in_(class_ids or [-1]))
+
+
+def scope_boys(db: Session, query: Query, user: User) -> Query:
+    """BOY assignments the login may see. Use: ``scope_boys(db, db.query(UserAssignment), user)``."""
+    return _scope_assignments_by_role(db, query, user, PARTICIPANT_ASSIGNMENT_ROLES)
+
+
+def scope_teachers(db: Session, query: Query, user: User) -> Query:
+    """TEACHER/ADMIN assignments the login may see (a plain teacher sees only his own)."""
+    query = _scope_assignments_by_role(db, query, user, SERVANT_ASSIGNMENT_ROLES)
+    roles = effective_role_enums(user)
+    if not (roles & {RoleEnum.ADMIN, RoleEnum.GENERAL_ADMIN, RoleEnum.ABONA, RoleEnum.SUPER_ADMIN}):
+        query = query.filter(UserAssignment.person_id == (user.person_id or -1))
+    return query
+
+def normalise(value: Any) -> str:
+    """Search key with Arabic spelling folded (alef/ya/ta-marbuta variants,
+    diacritics, tatweel, extra spaces, case)."""
+    if value is None:
+        return ""
+    text = _AR_MARKS.sub("", str(value)).translate(_AR_FOLD)
+    return " ".join(text.split()).lower()
+    
 def assignment_ids_for_boys(
     db: Session,
     person_ids: Iterable[int],

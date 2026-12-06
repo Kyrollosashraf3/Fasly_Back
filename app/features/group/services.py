@@ -2,44 +2,40 @@
 
 ``groups`` is the only servant <-> boy link in the schema, and it holds no
 ``class_id`` - the class is reachable through either side.
+
+Both ends of a group row are ``user_assigns`` rows: a BOY assignment and a
+TEACHER/ADMIN assignment. Every ``teacher_id`` / ``boy_id`` in this feature's
+requests and responses is therefore an assignment id (the field names are
+unchanged so the frontend keeps working).
 """
 
 from __future__ import annotations
 
 from fastapi import HTTPException, status
-from sqlalchemy import and_, case, func, or_
+from sqlalchemy import case, func, or_
 
 from app.core.data.base import BaseService
 from app.core.data.common import (
-    annotate_follow_ups,
-    assignment_ids_for_boys,
-    assignment_ids_for_teachers,
-    boy_ids_for_persons,
+    SERVANT_ASSIGNMENT_ROLES,
+    assignment_ids_for_person,
     commit,
     ensure_boy_access,
     ensure_manager,
-    effective_role_enums,
-    get_or_404,
     group_boy_ids_for_teacher,
+    has_role,
     is_manager,
-    legacy_teacher_id_for_user,
-    my_class_ids,
     normalise_name,
+    resolve_assignment,
     scope_boys,
     scope_church,
     scope_teachers,
     scoped_team,
-    teacher_ids_for_persons,
 )
 from app.features.attendance.models.attend import Attend
-
-from app.features.person.models.person import Person
-from app.features.role.models.role import Role
-from app.models.enums import RoleEnum
 from app.features.follow_up.models.follow_up import FollowUp
 from app.features.group.models.group import Group
- 
 from app.features.user_assignment.models.user_assignment import UserAssignment
+from app.models.enums import RoleEnum
 
 
 class GroupsService(BaseService):
@@ -48,36 +44,35 @@ class GroupsService(BaseService):
     """
 
     # --------------------------------------------------------------- queries
+    def _is_plain_servant(self) -> bool:
+        return has_role(self.user, RoleEnum.TEACHER) and not is_manager(self.user)
+
+    def _my_teacher_assignment_ids(self) -> list[int]:
+        """The caller's own active servant assignments."""
+        return assignment_ids_for_person(
+            self.db,
+            self.user.person_id,
+            church_id=self.user.church_id,
+            role_names=SERVANT_ASSIGNMENT_ROLES,
+            active_only=True,
+        )
+
     def visible_servants(self):
-        """Servants whose roster this login may see."""
-        return scope_teachers(self.db, self.db.query(Teacher), self.user)
+        """Servant assignments whose roster this login may see."""
+        return scope_teachers(self.db, self.db.query(UserAssignment), self.user)
 
     def visible_boys(self):
-        """Boys this login may file under a servant."""
-        if (
-            RoleEnum.TEACHER in effective_role_enums(self.user)
-            and not is_manager(self.user)
-        ):
-            return self.db.query(Boy).filter(
-                Boy.id.in_(self._group_boy_ids())
+        """BOY assignments this login may file under a servant."""
+        query = scope_boys(self.db, self.db.query(UserAssignment), self.user)
+        if self._is_plain_servant():
+            query = query.filter(
+                UserAssignment.id.in_(self._group_boy_ids() or [-1])
             )
-        return scope_boys(self.db, self.db.query(Boy), Boy, self.user, Boy.id)
+        return query
 
     def visible_rows(self):
         """Group rows this login may see (class scope is applied per query)."""
         return scope_church(self.db.query(Group), Group, self.user)
-
-    def _teacher_assignment_ids(
-        self, teacher_id: int | None = None, class_id: int | None = None
-    ) -> list[int]:
-        tid = (
-            teacher_id
-            if teacher_id is not None
-            else legacy_teacher_id_for_user(self.db, self.user)
-        )
-        if tid is None:
-            return []
-        return assignment_ids_for_teachers(self.db, [tid], class_id)
 
     def _rows(
         self,
@@ -86,21 +81,20 @@ class GroupsService(BaseService):
         teacher_id: int | None = None,
         team=None,
     ):
-        """Group rows filtered by the servant assignment, not a legacy id."""
+        """Group rows filtered by assignment ids.
+
+        ``teacher_id`` is a servant assignment id.
+        """
         query = self.visible_rows().join(
             UserAssignment, Group.teacher_assignment_id == UserAssignment.id
         )
-        if (
-            RoleEnum.TEACHER in effective_role_enums(self.user)
-            and not is_manager(self.user)
-        ):
-            ids = self._teacher_assignment_ids()
+        if self._is_plain_servant():
+            ids = self._my_teacher_assignment_ids()
             query = query.filter(Group.teacher_assignment_id.in_(ids or [-1]))
         if class_id is not None:
             query = query.filter(UserAssignment.class_id == class_id)
         if teacher_id is not None:
-            ids = self._teacher_assignment_ids(teacher_id)
-            query = query.filter(Group.teacher_assignment_id.in_(ids or [-1]))
+            query = query.filter(Group.teacher_assignment_id == teacher_id)
         if team is not None:
             query = query.filter(
                 or_(
@@ -125,69 +119,51 @@ class GroupsService(BaseService):
         servants_query = self.visible_servants()
         if class_id is not None:
             self.ensure_class(class_id)
-            servants_query = servants_query.filter(Teacher.class_id == class_id)
+            servants_query = servants_query.filter(UserAssignment.class_id == class_id)
         if teacher_id is not None:
-            servants_query = servants_query.filter(Teacher.id == teacher_id)
+            servants_query = servants_query.filter(UserAssignment.id == teacher_id)
 
         boys_query = self.visible_boys()
         if class_id is not None:
-            boys_query = boys_query.filter(Boy.class_id == class_id)
+            boys_query = boys_query.filter(UserAssignment.class_id == class_id)
         if team is not None:
-            boys_query = boys_query.filter(Boy.id.in_(team.boy_ids))
+            boys_query = boys_query.filter(
+                UserAssignment.id.in_(team.boy_assignment_ids or [-1])
+            )
         boys_by_id = {boy.id: boy for boy in boys_query.all()}
 
-        rows_query = self._rows(
-            class_id=class_id, teacher_id=teacher_id, team=team
-        )
-        rows = rows_query.all()
-
-        assignment_ids = {row.teacher_assignment_id for row in rows} | {
-            row.boy_assignment_id for row in rows
-        }
-        assignments = {
-            a.id: a
-            for a in self.db.query(UserAssignment)
-            .filter(UserAssignment.id.in_(assignment_ids or [-1]))
-            .all()
-        }
-        person_ids = {assignment.person_id for assignment in assignments.values()}
-        teacher_map = teacher_ids_for_persons(self.db, person_ids)
-        boy_map = boy_ids_for_persons(self.db, person_ids)
+        rows = self._rows(class_id=class_id, teacher_id=teacher_id, team=team).all()
 
         members: dict[int, list[dict]] = {}
         for row in rows:
-            boy_assignment = assignments.get(row.boy_assignment_id)
-            teacher_assignment = assignments.get(row.teacher_assignment_id)
-            if boy_assignment is None or teacher_assignment is None:
-                continue
-            legacy_teacher_id = teacher_map.get(teacher_assignment.person_id)
-            legacy_boy_id = boy_map.get(boy_assignment.person_id)
-            if legacy_teacher_id is None or legacy_boy_id is None:
-                continue
-            boy = boys_by_id.get(legacy_boy_id)  # a servant's own roster
+            boy = boys_by_id.get(row.boy_assignment_id)  # a servant's own roster
             if boy is not None:
-                members.setdefault(legacy_teacher_id, []).append(_boy_row(boy))
+                members.setdefault(row.teacher_assignment_id, []).append(_boy_row(boy))
 
         if team is not None:
             # Keep the boys' current servants even when they are not in the
             # team, plus any servant explicitly assigned to it.
-            relevant_ids = list(set(members) | set(team.teacher_ids))
-            servants_query = servants_query.filter(Teacher.id.in_(relevant_ids))
-        servants = servants_query.order_by(Teacher.teacher_name).all()
+            relevant_ids = set(members) | set(team.teacher_assignment_ids)
+            servants_query = servants_query.filter(
+                UserAssignment.id.in_(relevant_ids or [-1])
+            )
+        servants = sorted(
+            servants_query.all(), key=lambda a: a.person.full_name or ""
+        )
 
         groups = [
             {
                 "teacher_id": servant.id,
-                "teacher_name": servant.teacher_name,
-                "phone": servant.phone,
+                "teacher_name": servant.person.full_name,
+                "phone": servant.person.phone,
                 "class_id": servant.class_id,
-                "note": servant.note,
+                "note": servant.person.note,
                 "boys_count": len(members.get(servant.id, [])),
                 "boys": members.get(servant.id, []),
             }
             for servant in servants
         ]
-        grouped = {row["boy_id"] for rows in members.values() for row in rows}
+        grouped = {row["boy_id"] for rows_ in members.values() for row in rows_}
         unassigned = [
             _boy_row(boy) for boy in boys_by_id.values() if boy.id not in grouped
         ]
@@ -225,62 +201,45 @@ class GroupsService(BaseService):
     # ----------------------------------------------------------------- write
     def assign(self, teacher_id: int, boy_ids: list[int]) -> dict:
         """Put boys under a servant - a boy belongs to exactly one group, so
-        the previous row is dropped before the new one is added."""
+        the previous row is dropped before the new one is added.
+
+        ``teacher_id`` is the servant's assignment id and ``boy_ids`` are BOY
+        assignment ids; both must be active in the same church and class.
+        """
         ensure_manager(self.user)
-        servant = get_or_404(self.db, Teacher, teacher_id, "Servant")
+        servant = resolve_assignment(
+            self.db,
+            teacher_id,
+            allowed_roles=SERVANT_ASSIGNMENT_ROLES,
+            require_class=True,
+            label="Servant",
+        )
+        self.ensure_class(servant.class_id)
 
         assigned = 0
         for boy_id in dict.fromkeys(boy_ids):  # de-dupe, keep order
-            boy = get_or_404(self.db, Boy, boy_id, "Boy")
+            boy = resolve_assignment(
+                self.db,
+                boy_id,
+                church_id=servant.church_id,
+                allowed_roles=("BOY",),
+                label="Boy",
+            )
             ensure_boy_access(self.db, self.user, boy)
-            self.ensure_class(boy.class_id)
-            boy_assignment_ids = assignment_ids_for_boys(
-                self.db, [boy.id], boy.class_id
-            )
-            teacher_assignment_ids = assignment_ids_for_teachers(
-                self.db, [servant.id], boy.class_id
-            )
-            if not boy_assignment_ids or not teacher_assignment_ids:
+            if boy.class_id != servant.class_id:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=(
-                        f"Boy '{boy.boy_name}' or servant "
-                        f"'{servant.teacher_name}' has no assignment in that class."
+                        f"Boy '{boy.person.full_name}' and servant "
+                        f"'{servant.person.full_name}' are not in the same class."
                     ),
                 )
-            boy_assignment_id = boy_assignment_ids[0]
-            teacher_assignment_id = teacher_assignment_ids[0]
-            boy_assignment = get_or_404(
-                self.db, UserAssignment, boy_assignment_id, "Boy assignment"
-            )
-            teacher_assignment = get_or_404(
-                self.db,
-                UserAssignment,
-                teacher_assignment_id,
-                "Teacher assignment",
-            )
-            if (
-                boy_assignment.church_id != boy.church_id
-                or teacher_assignment.church_id != boy.church_id
-                or boy_assignment.class_id != boy.class_id
-                or teacher_assignment.class_id != boy.class_id
-                or boy_assignment.is_active is False
-                or teacher_assignment.is_active is False
-            ):
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Both assignments must be active in the boy's church and class.",
-                )
-            self._unfile(boy_assignment_id)
+            self._unfile(boy.id)
             self.db.add(
                 Group(
-                    teacher_assignment_id=teacher_assignment_id,
-                    boy_assignment_id=boy_assignment_id,
-                    teacher_id=servant.id,
-                    boy_id=boy.id,
-                    church_id=self.church_for(
-                        class_id=boy.class_id, person=boy
-                    ),
+                    teacher_assignment_id=servant.id,
+                    boy_assignment_id=boy.id,
+                    church_id=boy.church_id,
                 )
             )
             assigned += 1
@@ -288,21 +247,24 @@ class GroupsService(BaseService):
         commit(self.db, f"Group assign servant={servant.id} boys={assigned}")
         return {
             "teacher_id": servant.id,
-            "teacher_name": servant.teacher_name,
+            "teacher_name": servant.person.full_name,
             "assigned": assigned,
         }
 
     def unassign(self, boy_ids: list[int]) -> dict:
+        """Take boys (BOY assignment ids) out of whatever group they are in."""
         ensure_manager(self.user)
         removed = 0
         for boy_id in dict.fromkeys(boy_ids):
-            boy = get_or_404(self.db, Boy, boy_id, "Boy")
-            ensure_boy_access(self.db, self.user, boy)
-            assignment_ids = assignment_ids_for_boys(
-                self.db, [boy.id], boy.class_id
+            boy = resolve_assignment(
+                self.db,
+                boy_id,
+                allowed_roles=("BOY",),
+                require_active=False,
+                label="Boy",
             )
-            for assignment_id in assignment_ids:
-                removed += self._unfile(assignment_id)
+            ensure_boy_access(self.db, self.user, boy)
+            removed += self._unfile(boy.id)
         commit(self.db, f"Group unassign boys={removed}")
         return {"removed": removed}
 
@@ -321,18 +283,10 @@ class GroupsService(BaseService):
             try:
                 servant = self._find_servant(row["teacher_name"], row["class_id"])
                 boy = self._find_boy(row["boy_name"], row["class_id"])
-                if boy.class_id != servant.class_id:
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        detail=(
-                            f"Boy '{boy.boy_name}' and servant "
-                            f"'{servant.teacher_name}' are not in the same class."
-                        ),
-                    )
                 bucket = buckets.setdefault(servant.id, [])
                 if boy.id not in bucket:
                     bucket.append(boy.id)
-                    names[servant.id] = servant.teacher_name
+                    names[servant.id] = servant.person.full_name
             except HTTPException as exc:
                 failed.append({**row, "error": exc.detail})
 
@@ -351,46 +305,38 @@ class GroupsService(BaseService):
         return {"created": created, "failed": failed}
 
     # -------------------------------------------------------------- internals
-    def _class_ids(self) -> list[int] | None:
-        return my_class_ids(self.db, self.user)
-
     def _group_boy_ids(self) -> list[int]:
-        teacher_id = legacy_teacher_id_for_user(self.db, self.user)
-        if teacher_id is None:
+        """BOY assignment ids in the caller's own groups."""
+        ids = self._my_teacher_assignment_ids()
+        if not ids:
             return []
-        return list(group_boy_ids_for_teacher(self.db, teacher_id))
+        return list(group_boy_ids_for_teacher(self.db, ids))
 
     def _unfile(self, boy_assignment_id: int) -> int:
-        return self.db.query(Group).filter(
-            Group.boy_assignment_id == boy_assignment_id
-        ).delete(
-            synchronize_session=False
+        return (
+            self.db.query(Group)
+            .filter(Group.boy_assignment_id == boy_assignment_id)
+            .delete(synchronize_session=False)
         )
 
-    def _find_servant(self, name: str, class_id: int) -> Teacher:
+    def _find_servant(self, name: str, class_id: int) -> UserAssignment:
         wanted = normalise_name(name)
         for servant in (
-            self.visible_servants()
-            .filter(Teacher.class_id == class_id)
-            .order_by(Teacher.teacher_name)
-            .all()
+            self.visible_servants().filter(UserAssignment.class_id == class_id).all()
         ):
-            if normalise_name(servant.teacher_name) == wanted:
+            if normalise_name(servant.person.full_name) == wanted:
                 return servant
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Servant '{name}' not found in that class.",
         )
 
-    def _find_boy(self, name: str, class_id: int) -> Boy:
+    def _find_boy(self, name: str, class_id: int) -> UserAssignment:
         wanted = normalise_name(name)
         for boy in (
-            self.visible_boys()
-            .filter(Boy.class_id == class_id)
-            .order_by(Boy.boy_name)
-            .all()
+            self.visible_boys().filter(UserAssignment.class_id == class_id).all()
         ):
-            if normalise_name(boy.boy_name) == wanted:
+            if normalise_name(boy.person.full_name) == wanted:
                 return boy
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -398,57 +344,41 @@ class GroupsService(BaseService):
         )
 
 
-def _boy_row(boy: Boy) -> dict:
-    """The boy fields the group screen shows."""
+def _boy_row(boy: UserAssignment) -> dict:
+    """The boy fields the group screen shows (``boy_id`` = BOY assignment id)."""
+    person = boy.person
     return {
         "boy_id": boy.id,
-        "boy_name": boy.boy_name,
-        "phone": boy.phone,
-        "phone_2": boy.phone_2,
-        "address": boy.address,
-        "issue_flag": boy.issue_flag,
-        "note": boy.note,
+        "boy_name": person.full_name,
+        "phone": person.phone,
+        "phone_2": person.phone_2,
+        "address": person.address,
+        "issue_flag": person.issue_flag,
+        "note": person.note,
     }
 
 
 def _attendance_stats(db, boy_ids: list[int]) -> dict[int, dict]:
-    """present / absent / percent per boy, through his BOY assignment.
-
-    Attendance is keyed on ``user_assignments`` now, so a boy is matched to
-    his person row by phone and to the assignment of the same class.
-    """
+    """present / absent / percent per boy, straight from his BOY assignment."""
     if not boy_ids:
         return {}
     rows = (
         db.query(
-            Boy.id.label("boy_id"),
+            Attend.user_assignment_id.label("boy_id"),
             func.sum(case((Attend.present, 1), else_=0)).label("present"),
             func.count(Attend.id).label("total"),
         )
-        .join(
-            Person,
-            and_(Person.phone == Boy.phone, Person.church_id == Boy.church_id),
-        )
-        .join(
-            UserAssignment,
-            and_(
-                UserAssignment.person_id == Person.id,
-                UserAssignment.class_id == Boy.class_id,
-            ),
-        )
-        .join(Role, UserAssignment.role_id == Role.id)
-        .join(Attend, Attend.user_assignment_id == UserAssignment.id)
-        .filter(Boy.id.in_(boy_ids), Role.name == "BOY")
-        .group_by(Boy.id)
+        .filter(Attend.user_assignment_id.in_(boy_ids))
+        .group_by(Attend.user_assignment_id)
         .all()
     )
     stats: dict[int, dict] = {}
     for row in rows:
-        present, total = int(row.present), int(row.total)
+        present, total = int(row.present or 0), int(row.total)
         stats[row.boy_id] = {
             "present": present,
             "absent": total - present,
-            "percent": round(100 * present / total),
+            "percent": round(100 * present / total) if total else None,
         }
     return stats
 
@@ -457,22 +387,16 @@ def _last_followups(db, boy_ids: list[int]) -> dict[int, dict]:
     """The most recent follow-up per boy, newest row first."""
     if not boy_ids:
         return {}
-    assignment_ids = assignment_ids_for_boys(db, boy_ids)
-    if not assignment_ids:
-        return {}
     rows = (
         db.query(FollowUp)
-        .filter(FollowUp.boy_assignment_id.in_(assignment_ids))
+        .filter(FollowUp.boy_assignment_id.in_(boy_ids))
         .order_by(FollowUp.action_date.desc(), FollowUp.id.desc())
         .all()
     )
-    annotate_follow_ups(db, rows)
     lasts: dict[int, dict] = {}
     for row in rows:
-        if row.boy_id is None:
-            continue
         lasts.setdefault(
-            row.boy_id,
+            row.boy_assignment_id,
             {"action_date": row.action_date, "status": row.status.value},
         )
     return lasts
