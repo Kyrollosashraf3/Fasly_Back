@@ -32,7 +32,6 @@ from app.features.subscription.schemas.subscription import (
     SubscriptionUpdate,
 )
 from app.features.subscription.services import SubscriptionService
-from app.features.teacher.models.teacher import Teacher
 from app.features.trip.models.trip import Trip
 from app.features.trip.models.trip_assignment import TripAssignment
 from app.features.trip.schemas.trip import TripCreate, TripUpdate

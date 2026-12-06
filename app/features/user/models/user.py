@@ -75,6 +75,7 @@ class User(Base):
     person = relationship("Person", back_populates="user")
     attends = relationship("Attend", back_populates="recorder")
     teacher_checks = relationship("TeacherCheck", back_populates="recorder")
+    
     follow_ups = relationship("FollowUp", back_populates="recorder")
     trips = relationship("Trip", back_populates="recorder")
     subscriptions = relationship("Subscription", back_populates="creator")

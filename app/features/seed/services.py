@@ -9,7 +9,6 @@ from fastapi import HTTPException, status
 from app.core.auth.security import get_password_hash
 from app.core.data.base import BaseService
 from app.features.attendance.models.attend import Attend
-from app.features.boy.models.boy import Boy
 from app.features.church.models.church import Church
 from app.features.person.models.person import Person
 from app.features.role.models.role import Role
@@ -25,7 +24,6 @@ from app.features.school_class.models.school_class import SchoolClass
 from app.features.subscription.models.subscription import Subscription
 from app.features.task.models.task import Task
 from app.features.task_value.models.task_value import TaskValue
-from app.features.teacher.models.teacher import Teacher
 from app.features.trip.models.trip import Trip
 from app.features.trip_attendance.models.trip_attendance import TripAttendance
 from app.features.user.models.user import User

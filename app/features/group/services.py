@@ -32,13 +32,13 @@ from app.core.data.common import (
     teacher_ids_for_persons,
 )
 from app.features.attendance.models.attend import Attend
-from app.features.boy.models.boy import Boy
+
 from app.features.person.models.person import Person
 from app.features.role.models.role import Role
 from app.models.enums import RoleEnum
 from app.features.follow_up.models.follow_up import FollowUp
 from app.features.group.models.group import Group
-from app.features.teacher.models.teacher import Teacher
+ 
 from app.features.user_assignment.models.user_assignment import UserAssignment
 
 

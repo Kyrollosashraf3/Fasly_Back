@@ -25,7 +25,7 @@ from app.core.data.common import (
     ensure_boy_access,
     get_or_404,
 )
-from app.features.boy.models.boy import Boy
+
 from app.models.enums import RoleEnum
 from app.features.follow_up.models.follow_up import FollowUp
 from app.features.location.schemas.location import BoyLocationResponse, LocationRecord

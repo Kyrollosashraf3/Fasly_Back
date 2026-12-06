@@ -89,6 +89,7 @@ class FollowUp(Base):
     )
 
     church = relationship("Church")
+    
     teacher_assignment = relationship(
         "UserAssignment",
         foreign_keys=[teacher_assignment_id],
@@ -101,6 +102,7 @@ class FollowUp(Base):
         primaryjoin="FollowUp.boy_assignment_id == UserAssignment.id",
         back_populates="subject_follow_ups",
     )
+    
     class_ = relationship(
         "SchoolClass",
         back_populates="follow_ups",

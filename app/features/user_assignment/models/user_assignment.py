@@ -82,6 +82,7 @@ class UserAssignment(Base):
         primaryjoin="UserAssignment.class_id == SchoolClass.id",
     )
     attends = relationship("Attend", back_populates="user_assignment")
+    
     subject_follow_ups = relationship(
         "FollowUp",
         foreign_keys="FollowUp.boy_assignment_id",

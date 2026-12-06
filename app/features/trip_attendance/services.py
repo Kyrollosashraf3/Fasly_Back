@@ -25,9 +25,9 @@ from app.core.data.common import (
     scope_church,
     teacher_ids_for_persons,
 )
-from app.features.boy.models.boy import Boy
+
 from app.models.enums import RoleEnum
-from app.features.teacher.models.teacher import Teacher
+ 
 from app.features.trip.models.trip import Trip
 from app.features.trip.models.trip_assignment import TripAssignment
 from app.features.trip_attendance.models.trip_attendance import TripAttendance

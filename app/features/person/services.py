@@ -16,7 +16,7 @@ from app.core.data.common import (
     apply_update,
     commit,
     ensure_person_editor,
-    ensure_person_in_scope,
+    ensure_person_access,
     ensure_person_writer,
     ensure_unique,
     scope_persons,
@@ -113,7 +113,7 @@ class PersonService(BaseService):
     def update(self, person_id: int, data: PersonUpdate) -> Person:
         person = self.get_by_id(person_id)
         ensure_person_editor(self.user, person)
-        ensure_person_in_scope(self.db, self.user, person)
+        ensure_person_access(self.db, self.user, person)
         fields = data.model_dump(exclude_unset=True)
         if "phone" in fields and fields["phone"] != person.phone:
             ensure_unique(
@@ -127,6 +127,6 @@ class PersonService(BaseService):
     def delete(self, person_id: int) -> None:
         person = self.get_by_id(person_id)
         ensure_person_writer(self.user)
-        ensure_person_in_scope(self.db, self.user, person)
+        ensure_person_access(self.db, self.user, person)
         self.db.delete(person)
         commit(self.db, f"Person delete id={person_id}")

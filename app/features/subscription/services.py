@@ -18,14 +18,14 @@ from app.core.data.common import (
     person_id_for_user,
     scope_church,
 )
-from app.features.boy.models.boy import Boy
+
 from app.features.person.models.person import Person
 from app.features.role.models.role import Role
 from app.models.enums import RoleEnum, SubscriptionTypeEnum
 from app.features.subscription.models.subscription import Subscription
 from app.features.trip.models.trip import Trip
 from app.features.trip.models.trip_assignment import TripAssignment
-from app.features.teacher.models.teacher import Teacher
+ 
 from app.features.user.models.user import User
 from app.features.user_assignment.models.user_assignment import UserAssignment
 from app.features.subscription.schemas.subscription import (

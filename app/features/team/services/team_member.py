@@ -18,7 +18,7 @@ from app.core.data.common import (
     scope_church,
     scoped_team,
 )
-from app.features.boy.models.boy import Boy
+
 from app.features.role.models.role import Role
 from app.features.team.models.team import Team
 from app.features.team.models.team_assignment import TeamAssignment

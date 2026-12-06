@@ -19,7 +19,7 @@ from app.core.data.common import (
     MANAGERS,
     STAFF,
     annotate_follow_ups,
-    assignment_ids_for_boys,
+  assignment_ids_for_boys,
     assignment_ids_for_teachers,
     ensure_teacher_access,
     get_or_404,
@@ -31,11 +31,11 @@ from app.core.data.common import (
     scoped_team,
 )
 from app.core.geo import haversine_m, nearest_neighbour, walk_minutes
-from app.features.boy.models.boy import Boy
+
 from app.models.enums import FollowEnum, RoleEnum
 from app.features.follow_up.models.follow_up import FollowUp
 from app.features.group.models.group import Group
-from app.features.teacher.models.teacher import Teacher
+ 
 from app.features.location.schemas.location import (
     FOLLOW_UP_STATUS_OPTIONS,
     FollowUpPrefill,

@@ -37,12 +37,12 @@ from app.core.data.common import (
     scope_follow_ups,
     scope_teachers,
 )
-from app.features.boy.models.boy import Boy
+
 from app.models.enums import RoleEnum
 from app.features.follow_up.models.follow_up import FollowUp
 from app.features.group.models.group import Group
 from app.features.school_class.models.school_class import SchoolClass
-from app.features.teacher.models.teacher import Teacher
+
 from app.features.teacher_check.models.teacher_check import TeacherCheck
 
 #: The period windows the module offers (mirrors the query pattern).

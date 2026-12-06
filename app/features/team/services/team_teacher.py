@@ -26,7 +26,7 @@ from app.features.team.schemas.team_teacher import (
     TeamTeacherUnassign,
     TeamTeacherUpdate,
 )
-from app.features.teacher.models.teacher import Teacher
+
 from app.features.user_assignment.models.user_assignment import UserAssignment
 
 
