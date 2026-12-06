@@ -31,12 +31,12 @@ class Task(Base):
         nullable=False,
         index=True,
     )
-    
+
 
     created_at = Column(Date, nullable=False, default=date.today, index=True)
     status = Column(String(20), nullable=False, default="active", index=True)
 
-    church = relationship("Church")
+    church = relationship("Church", viewonly=True)
     class_ = relationship("SchoolClass", back_populates="tasks")
     task_values = relationship(
         "TaskValue",

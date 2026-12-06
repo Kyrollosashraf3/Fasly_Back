@@ -54,7 +54,7 @@ class TripAssignment(Base):
     class_id = Column(Integer, nullable=False)
     target_type = Column(String(20), nullable=False)
 
-    church = relationship("Church")
+    church = relationship("Church", viewonly=True)
     trip = relationship(
         "Trip",
         back_populates="assignments",

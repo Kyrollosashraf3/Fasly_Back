@@ -88,7 +88,7 @@ class FollowUp(Base):
         server_default=func.now(),
     )
 
-    church = relationship("Church")
+    church = relationship("Church", viewonly=True)
     
     teacher_assignment = relationship(
         "UserAssignment",

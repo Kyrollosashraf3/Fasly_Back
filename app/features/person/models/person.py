@@ -78,12 +78,13 @@ class Person(Base):
         onupdate=func.now(),
     )
 
-    church = relationship("Church")
+    church = relationship("Church", viewonly=True)
     user = relationship("User", back_populates="person", uselist=False)
     assignments = relationship(
         "UserAssignment",
         back_populates="person",
-        cascade="none",
+        overlaps="church",
+        cascade="none"
     )
 
     @property

@@ -34,7 +34,7 @@ class Trip(Base):
         index=True,
     )
 
-    church = relationship("Church")
+    church = relationship("Church", viewonly=True)
     recorder = relationship("User", back_populates="trips")
     subscriptions = relationship(
         "Subscription",

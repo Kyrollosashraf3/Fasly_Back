@@ -28,7 +28,7 @@ class SchoolClass(Base):
     )
 
     # Relationships
-    church = relationship("Church")
+    church = relationship("Church", viewonly=True)
     user_assignments = relationship(
         "UserAssignment",
         back_populates="class_",

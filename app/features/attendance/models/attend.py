@@ -37,7 +37,7 @@ class Attend(Base):
             name="fk_attends_class_church",
             ondelete="RESTRICT",
         ),
-        
+
         UniqueConstraint(
             "user_assignment_id",
             "date",
@@ -71,7 +71,7 @@ class Attend(Base):
         server_default=func.now(),
     )
 
-    church = relationship("Church")
+    church = relationship("Church", viewonly=True)
     user_assignment = relationship(
         "UserAssignment",
         back_populates="attends",

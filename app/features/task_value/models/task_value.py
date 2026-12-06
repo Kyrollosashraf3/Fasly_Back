@@ -70,7 +70,7 @@ class TaskValue(Base):
         index=True,
     )
 
-    church = relationship("Church")
+    church = relationship("Church", viewonly=True)
     class_ = relationship(
         "SchoolClass",
         back_populates="task_values",

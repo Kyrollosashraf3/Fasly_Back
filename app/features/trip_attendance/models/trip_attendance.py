@@ -64,7 +64,7 @@ class TripAttendance(Base):
     attend_flag = Column(Boolean, nullable=False, default=False, index=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
 
-    church = relationship("Church")
+    church = relationship("Church", viewonly=True)
     trip = relationship(
         "Trip",
         back_populates="trip_attendances",

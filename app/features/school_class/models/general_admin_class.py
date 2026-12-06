@@ -39,7 +39,7 @@ class GeneralAdminClass(Base):
     teacher_assignment_id = Column(Integer, nullable=False, index=True)
     class_id = Column(
         Integer,
-        ForeignKey("classes.id", ondelete="CASCADE"),
+        ForeignKey("school_classes.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
@@ -50,7 +50,7 @@ class GeneralAdminClass(Base):
     )
 
     # Relationships
-    church = relationship("Church")
+    church = relationship("Church", viewonly=True)
     teacher_assignment = relationship(
         "UserAssignment",
         foreign_keys=[teacher_assignment_id],

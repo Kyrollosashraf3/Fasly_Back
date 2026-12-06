@@ -71,7 +71,7 @@ class User(Base):
     )
 
     # Relationships
-    church = relationship("Church")
+    church = relationship("Church", viewonly=True)
     person = relationship("Person", back_populates="user")
     attends = relationship("Attend", back_populates="recorder")
     teacher_checks = relationship("TeacherCheck", back_populates="recorder")

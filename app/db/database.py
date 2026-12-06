@@ -58,6 +58,7 @@ _ROLE_SEED = (
 )
 
 
+
 def _seed_roles() -> None:
     """Insert the six baseline roles without touching existing rows."""
     with engine.begin() as conn:

@@ -52,7 +52,7 @@ class Team(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
-    church = relationship("Church")
+    church = relationship("Church", viewonly=True)
     class_ = relationship(
         "SchoolClass",
         back_populates="teams",

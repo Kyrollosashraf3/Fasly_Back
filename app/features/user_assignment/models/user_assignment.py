@@ -67,7 +67,7 @@ class UserAssignment(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
-    church = relationship("Church")
+    church = relationship("Church", viewonly=True)
     person = relationship(
         "Person",
         back_populates="assignments",
@@ -81,7 +81,8 @@ class UserAssignment(Base):
         foreign_keys=[class_id],
         primaryjoin="UserAssignment.class_id == SchoolClass.id",
     )
-    attends = relationship("Attend", back_populates="user_assignment")
+
+    attends = relationship("Attend", overlaps="attends,church", back_populates="user_assignment")
     
     subject_follow_ups = relationship(
         "FollowUp",
@@ -110,3 +111,4 @@ class UserAssignment(Base):
             f"role={self.role_id} church={self.church_id} class={self.class_id} "
             f"active={self.is_active}>"
         )
+

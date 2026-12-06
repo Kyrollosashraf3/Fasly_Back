@@ -78,7 +78,7 @@ class Subscription(Base):
         index=True,
     )
 
-    church = relationship("Church")
+    church = relationship("Church", viewonly=True)
     trip = relationship(
         "Trip",
         back_populates="subscriptions",
