@@ -7,17 +7,21 @@ from sqlalchemy.orm import Query
 from app.core.data.base import BaseService
 from app.core.data.common import (
     apply_update,
+    assignment_ids_for_boys,
+    assignment_ids_for_teachers,
     bulk_create,
     commit,
+    deactivate_role_assignments,
     ensure_name_free,
+    ensure_person_for_legacy,
     ensure_teacher_access,
     get_or_404,
+    is_only_boy,
     scope_boys,
     scoped_team,
 )
 from app.features.boy.names import ensure_full_name, ensure_name_addable
 from app.features.boy.models.boy import Boy
-from app.models.enums import RoleEnum
 from app.features.group.models.group import Group
 from app.features.teacher.models.teacher import Teacher
 from app.features.boy.schemas.boy import BoyCreate, BoyUpdate
@@ -110,8 +114,9 @@ class BoyService(BaseService):
             issue_flag=data.issue_flag,
         )
         self.db.add(boy)
+        self.db.flush()  # the person bridge and the group row need boy.id
+        self._sync_person(boy)
         if data.teacher_id is not None:
-            self.db.flush()  # the group row needs boy.id
             self._assign_servant(boy, data.teacher_id)
         commit(self.db, f"Boy create name={data.boy_name}")
         return boy
@@ -137,6 +142,8 @@ class BoyService(BaseService):
         teacher_id = data.teacher_id if _ASSIGN in data.model_fields_set else _NOT_SENT
         apply_update(boy, data, skip=(_ASSIGN,), strip=("boy_name",))
         self.ensure_class(boy.class_id)
+        self.db.flush()
+        self._sync_person(boy)
 
         if teacher_id is _NOT_SENT:
             # Moving class silently ends the membership: a servant of another
@@ -159,18 +166,52 @@ class BoyService(BaseService):
         commit(self.db, f"Boy delete id={boy_id}")
 
     # -------------------------------------------------------------- internals
+    def _sync_person(self, boy: Boy):
+        """Mirror this legacy boy row into ``persons`` + his ``BOY`` assignment.
+
+        The assignment is what every query and permission check uses now; the
+        legacy row and the person row stay in step by phone/name.
+        """
+        person, _ = ensure_person_for_legacy(
+            self.db,
+            boy,
+            name_attr="boy_name",
+            role_name="BOY",
+            is_boy=True,
+            class_id=boy.class_id,
+        )
+        # Keep the linked login pointing at the unified directory.
+        from app.features.user.models.user import User
+
+        self.db.query(User).filter(
+            User.boy_id == boy.id, User.person_id.is_(None)
+        ).update({User.person_id: person.id}, synchronize_session=False)
+        # A boy has one current class: once he moves, the old class assignment
+        # becomes history rather than remaining active.
+        deactivate_role_assignments(
+            self.db,
+            person_id=person.id,
+            church_id=boy.church_id,
+            role_name="BOY",
+            keep_class_ids=[boy.class_id],
+        )
+        return person
+
     def _ensure_may_write(self) -> None:
         """A boy login may read his own row but never write it."""
-        if self.user.role == RoleEnum.USER:
+        if is_only_boy(self.user):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Only the class amin, the super admin or a servant can do that.",
             )
 
     def _drop_group(self, boy_id: int) -> None:
-        self.db.query(Group).filter(Group.boy_id == boy_id).delete(
-            synchronize_session=False
-        )
+        assignment_ids = assignment_ids_for_boys(self.db, [boy_id])
+        if not assignment_ids:
+            return
+        self.db.query(Group).filter(
+            Group.boy_assignment_id.in_(assignment_ids)
+        ).delete(synchronize_session=False)
 
     def _assign_servant(self, boy: Boy, teacher_id: int) -> None:
         """File the boy under a servant's follow-up group.
@@ -189,9 +230,23 @@ class BoyService(BaseService):
                     f"'{boy.boy_name}'s class."
                 ),
             )
+        boy_assignments = assignment_ids_for_boys(self.db, [boy.id], boy.class_id)
+        teacher_assignments = assignment_ids_for_teachers(
+            self.db, [teacher.id], boy.class_id
+        )
+        if not boy_assignments or not teacher_assignments:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Boy '{boy.boy_name}' or servant "
+                    f"'{teacher.teacher_name}' has no assignment in that class."
+                ),
+            )
         self._drop_group(boy.id)
         self.db.add(
             Group(
+                teacher_assignment_id=teacher_assignments[0],
+                boy_assignment_id=boy_assignments[0],
                 teacher_id=teacher.id,
                 boy_id=boy.id,
                 church_id=self.church_for(class_id=boy.class_id, person=boy),

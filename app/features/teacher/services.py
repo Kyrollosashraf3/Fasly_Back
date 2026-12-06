@@ -9,7 +9,10 @@ from app.core.data.common import (
     apply_update,
     bulk_create,
     commit,
+    deactivate_role_assignments,
     ensure_name_free,
+    ensure_person_for_legacy,
+    legacy_teacher_id_for_user,
     normalise_phone,
     scope_teachers,
 )
@@ -92,7 +95,6 @@ class TeacherService(BaseService):
 
         ensure_phone_free(
             self.db,
-            Teacher,
             phone=norm_phone,
             phone2=norm_phone2,
             label="Servant",
@@ -116,7 +118,8 @@ class TeacherService(BaseService):
             note=data.note,
         )
         self.db.add(teacher)
-        commit(self.db, f"Servant create name={teacher_name}")
+        self.db.flush()  # the person bridge needs teacher.id
+        person, _ = self._sync_person(teacher)
 
         # create user account if teacher has any phone
         target_phone = norm_phone or norm_phone2
@@ -132,9 +135,10 @@ class TeacherService(BaseService):
                 church_id=church_id,
                 teacher_id=teacher.id,
                 boy_id=None,
+                person_id=person.id,
             )
             self.db.add(user)
-            commit(self.db, f"User created for teacher {teacher.id} phone={target_phone}")
+        commit(self.db, f"Servant create name={teacher_name}")
 
         return teacher
 
@@ -159,6 +163,8 @@ class TeacherService(BaseService):
             self._ensure_name_free(
                 teacher.teacher_name, teacher.class_id, exclude_id=teacher_id
             )
+        self.db.flush()
+        self._sync_person(teacher)
         commit(self.db, f"Servant update id={teacher_id}")
         # sync phone to linked user if changed
         try:
@@ -186,15 +192,43 @@ class TeacherService(BaseService):
         # A servant with recorded follow-ups / reviews is refused by RESTRICT.
         commit(self.db, f"Servant delete id={teacher_id}")
 
+    def _sync_person(self, teacher: Teacher):
+        """Mirror this legacy servant row into ``persons`` + his assignment."""
+        person, _ = ensure_person_for_legacy(
+            self.db,
+            teacher,
+            name_attr="teacher_name",
+            role_name="TEACHER",
+            is_boy=False,
+            class_id=teacher.class_id,
+        )
+        # Keep any linked login pointing at the unified directory.
+        from app.features.user.models.user import User
+
+        self.db.query(User).filter(
+            User.teacher_id == teacher.id, User.person_id.is_(None)
+        ).update({User.person_id: person.id}, synchronize_session=False)
+        # A servant normally belongs to one class; older class assignments
+        # stay as history instead of staying active.
+        deactivate_role_assignments(
+            self.db,
+            person_id=person.id,
+            church_id=teacher.church_id,
+            role_name="TEACHER",
+            keep_class_ids=[teacher.class_id],
+        )
+        return person
+
     def _my_teacher(self) -> Teacher:
         """Resolve the login to his own row through the normal read scope, so
         a servant can only ever reach himself and an unlinked login gets a 404."""
-        if self.user.teacher_id is None:
+        teacher_id = legacy_teacher_id_for_user(self.db, self.user)
+        if teacher_id is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="This account is not attached to a servant record.",
             )
-        return self.get(self.user.teacher_id)
+        return self.get(teacher_id)
 
     def _ensure_name_free(
         self, teacher_name: str, class_id: int, exclude_id: int | None = None

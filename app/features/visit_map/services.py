@@ -23,6 +23,7 @@ from app.core.data.common import (
     assignment_ids_for_teachers,
     ensure_teacher_access,
     get_or_404,
+    group_boy_ids_for_teacher,
     my_class_ids,
     scope_boys,
     scope_church,
@@ -225,12 +226,7 @@ class VisitMapService(BaseService):
                 )
             teacher = get_or_404(self.db, Teacher, group_teacher_id, "Servant")
             ensure_teacher_access(self.db, self.user, teacher)
-            boy_ids = [
-                row[0]
-                for row in self.db.query(Group.boy_id).filter(
-                    Group.teacher_id == teacher.id
-                )
-            ]
+            boy_ids = list(group_boy_ids_for_teacher(self.db, teacher.id))
             # Tenant first: a group row is not proof the boy is in this church.
             query = scope_church(self.db.query(Boy), Boy, self.user).filter(
                 Boy.id.in_(boy_ids)

@@ -26,6 +26,7 @@ from app.core.data.common import (
     ensure_my_church,
     ensure_roles,
     get_or_404,
+    group_boy_ids_for_teacher,
     is_past_friday,
     my_class_ids,
     person_ids_for_boys,
@@ -482,12 +483,7 @@ class DashboardService(BaseService):
     # ---------------- home dashboard ----------------
     def _group_boy_ids(self, teacher_id: int) -> set[int]:
         """The boys in one servant's follow-up group."""
-        return {
-            row[0]
-            for row in self.db.query(Group.boy_id).filter(
-                Group.teacher_id == teacher_id
-            )
-        }
+        return group_boy_ids_for_teacher(self.db, teacher_id)
 
     def my_performance(self) -> dict:
         """The numbers the home screen is built on, for whoever is looking.

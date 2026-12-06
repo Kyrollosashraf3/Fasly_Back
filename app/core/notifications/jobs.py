@@ -36,6 +36,7 @@ from app.core.notifications.sender import MAX_FAILS, deliver
 from app.core.notifications.service import RECIPIENT_ROLES
 from app.core.notifications.vapid import push_enabled
 from app.db.database import SessionLocal
+from app.core.data.common import group_owner_map
 from app.features.boy.models.boy import Boy
 from app.features.group.models.group import Group
 from app.features.notification.models.notification_inbox import NotificationInbox
@@ -126,13 +127,8 @@ def _servants_with_group(db: Session, servant_ids: list[int]) -> set[int]:
     """Which of these servants have a group, i.e. boys assigned to them."""
     if not servant_ids:
         return set()
-    return {
-        teacher_id
-        for (teacher_id,) in db.query(Group.teacher_id)
-        .filter(Group.teacher_id.in_(servant_ids))
-        .distinct()
-        .all()
-    }
+    wanted = set(servant_ids)
+    return {tid for tid in group_owner_map(db).values() if tid in wanted}
 
 
 def _with_group(db: Session, grouped: list[tuple[PushDevice, int | None]]) -> list[PushDevice]:

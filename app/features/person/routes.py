@@ -9,7 +9,12 @@ from sqlalchemy.orm import Session
 
 from app.core.auth.deps import get_current_user
 from app.db.database import get_db
-from app.features.person.schemas.person import PersonCreate, PersonResponse, PersonUpdate
+from app.features.person.schemas.person import (
+    PersonCreate,
+    PersonDirectoryEntry,
+    PersonResponse,
+    PersonUpdate,
+)
 from app.features.person.services import PersonService
 from app.features.user.models.user import User
 
@@ -31,6 +36,18 @@ def create_person(
     current_user: User = Depends(get_current_user),
 ):
     return PersonService(db, current_user).create(data)
+
+
+@router.get("/directory", response_model=list[PersonDirectoryEntry])
+def person_directory(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Compact person list with active roles/classes - for pickers.
+
+    Declared before ``/{person_id}`` so the literal path wins.
+    """
+    return PersonService(db, current_user).directory()
 
 
 @router.get("/{person_id}", response_model=PersonResponse)

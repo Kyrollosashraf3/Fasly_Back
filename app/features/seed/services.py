@@ -70,6 +70,11 @@ class SeedService(BaseService):
             teacher_role = Role(name="TEACHER")
             self.db.add(teacher_role)
             self.db.flush()
+        abona_role = self.db.query(Role).filter(Role.name == "ABONA").first()
+        if abona_role is None:
+            abona_role = Role(name="ABONA", description="Church amin")
+            self.db.add(abona_role)
+            self.db.flush()
         counts = {
             "churches": 0,
             "classes": 0,
@@ -142,6 +147,43 @@ class SeedService(BaseService):
                 self.db.add(abona)
                 self.db.flush()
                 counts["teachers"] += 1
+            abona_person = (
+                self.db.query(Person).filter(Person.phone == abona_phone).first()
+            )
+            if abona_person is None:
+                abona_person = Person(
+                    church_id=church.id,
+                    full_name=abona.teacher_name,
+                    phone=abona_phone,
+                    zone=spec["region"],
+                    address=spec["address"],
+                )
+                self.db.add(abona_person)
+                self.db.flush()
+                counts["persons"] += 1
+            abona_assignment = (
+                self.db.query(UserAssignment)
+                .filter(
+                    UserAssignment.person_id == abona_person.id,
+                    UserAssignment.role_id == abona_role.id,
+                    UserAssignment.church_id == church.id,
+                    UserAssignment.class_id.is_(None),
+                )
+                .first()
+            )
+            if abona_assignment is None:
+                abona_assignment = UserAssignment(
+                    church_id=church.id,
+                    person_id=abona_person.id,
+                    role_id=abona_role.id,
+                    class_id=None,
+                    is_active=True,
+                )
+                self.db.add(abona_assignment)
+                self.db.flush()
+                counts["assignments"] += 1
+            elif not abona_assignment.is_active:
+                abona_assignment.is_active = True
             abona_user = self.db.query(User).filter(User.phone == abona_phone).first()
             if abona_user is None:
                 abona_user = User(
@@ -150,10 +192,13 @@ class SeedService(BaseService):
                     role=RoleEnum.ABONA,
                     church_id=church.id,
                     teacher_id=abona.id,
+                    person_id=abona_person.id,
                 )
                 self.db.add(abona_user)
                 self.db.flush()
                 counts["users"] += 1
+            elif abona_user.person_id is None:
+                abona_user.person_id = abona_person.id
 
             class_specs = [
                 ("أولي ابتدائي", today.year if today.month >= 9 else today.year - 1),
@@ -360,13 +405,26 @@ class SeedService(BaseService):
                         counts["assignments"] += 1
                     boy_assignments[boy.id] = assignment.id
 
-                    groups = self.db.query(Group).filter(Group.boy_id == boy.id).all()
-                    if len(groups) != 1 or groups[0].teacher_id != teachers[group_index].id:
-                        self.db.query(Group).filter(Group.boy_id == boy.id).delete(
-                            synchronize_session=False
-                        )
+                    teacher_assignment_id = teacher_assignments.get(
+                        teachers[group_index].id
+                    )
+                    groups = (
+                        self.db.query(Group)
+                        .filter(Group.boy_assignment_id == assignment.id)
+                        .all()
+                    )
+                    if (
+                        teacher_assignment_id is None
+                        or len(groups) != 1
+                        or groups[0].teacher_assignment_id != teacher_assignment_id
+                    ):
+                        self.db.query(Group).filter(
+                            Group.boy_assignment_id == assignment.id
+                        ).delete(synchronize_session=False)
                         self.db.add(Group(
                             church_id=church.id,
+                            teacher_assignment_id=teacher_assignment_id,
+                            boy_assignment_id=assignment.id,
                             teacher_id=teachers[group_index].id,
                             boy_id=boy.id,
                         ))

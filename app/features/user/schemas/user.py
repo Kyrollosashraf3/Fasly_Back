@@ -253,6 +253,10 @@ class UserResponse(ORMResponse):
     # the classes a stage amin answers for (empty for every other role) -
     # resolved from User.managed_class_ids, so /auth/me carries his scope
     managed_class_ids: list[int] = []
+    # assignment-based identity: every active role/class the person holds
+    assignments: list[dict] = []
+    available_roles: list[str] = []
+    accessible_class_ids: list[int] = []
 
 
 class Token(BaseModel):

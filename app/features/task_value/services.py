@@ -53,7 +53,7 @@ class TaskValueService(BaseService):
 
             person_id = person_id_for_user(self.db, self.user)
             assignment_ids = assignment_ids_for_person(
-                self.db, person_id, role_name="BOY"
+                self.db, person_id, role_names=("BOY",)
             )
             return scope_church(q, TaskValue, self.user).filter(
                 TaskValue.boy_assignment_id.in_(assignment_ids or [-1])

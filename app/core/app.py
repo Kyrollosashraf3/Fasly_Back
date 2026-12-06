@@ -21,11 +21,11 @@ from app.core.auth import (
 from app.core.auth.rate_limit import limiter, rate_limit_exceeded_handler
 from app.core.middleware import RequestLogMiddleware
 from app.core.notifications import notification_loop
-from app.db.database import create_tables
 from app.routes import (
     attendance_router,
     auth_router,
     base_router,
+    boys_router,
     churches_router,
     classes_router,
     dashboard_router,
@@ -44,6 +44,7 @@ from app.routes import (
     task_values_router,
     tasks_router,
     teacher_checks_router,
+    teachers_router,
     trip_attendance_router,
     trips_router,
     user_assignments_router,
@@ -76,7 +77,6 @@ class FaslyApplication:
     @asynccontextmanager
     async def lifespan(self, app: FastAPI):
         logger.info("Starting %s v%s ...", settings.APP_NAME, settings.APP_VERSION)
-        create_tables()
         ensure_default_classes()
         ensure_bootstrap_admin()
         ensure_seeded_super_admins()
@@ -116,9 +116,11 @@ class FaslyApplication:
         for router in (
             base_router,
             auth_router,
+            boys_router,
             classes_router,
             churches_router,
             groups_router,
+            teachers_router,
             teams_router,
             team_members_router,
             team_teachers_router,

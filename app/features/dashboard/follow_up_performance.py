@@ -27,6 +27,9 @@ from fastapi import HTTPException
 from app.features.dashboard.services import _season_start
 from app.core.data.base import BaseService
 from app.core.data.common import (
+    annotate_follow_ups,
+    group_boy_ids_for_teacher,
+    group_owner_map,
     my_class_ids,
     scope_boys,
     scope_checks,
@@ -147,13 +150,7 @@ class FollowUpPerformanceService(BaseService):
 
     def _group_map(self, class_set: set[int]) -> dict[int, int]:
         """``boy_id -> responsible teacher_id`` for the classes in scope."""
-        rows = (
-            self.db.query(Group.boy_id, Group.teacher_id)
-            .join(Teacher, Group.teacher_id == Teacher.id)
-            .filter(Teacher.class_id.in_(class_set))
-            .all()
-        )
-        return {boy_id: teacher_id for boy_id, teacher_id in rows}
+        return group_owner_map(self.db, class_set)
 
     def _group_servant_names(self, class_set: set[int]) -> dict[int, str]:
         """``teacher_id -> name`` for every group owner in scope.
@@ -170,12 +167,7 @@ class FollowUpPerformanceService(BaseService):
         }
 
     def _group_boy_ids(self, teacher_id: int) -> set[int]:
-        return {
-            row[0]
-            for row in self.db.query(Group.boy_id).filter(
-                Group.teacher_id == teacher_id
-            )
-        }
+        return group_boy_ids_for_teacher(self.db, teacher_id)
 
     def _follow_ups(
         self,
@@ -192,7 +184,7 @@ class FollowUpPerformanceService(BaseService):
         except HTTPException:
             return []
         rows = []
-        for f in query.all():
+        for f in annotate_follow_ups(self.db, query.all()):
             if f.class_id not in class_set or f.action_date is None:
                 continue
             if period_from is not None and f.action_date < period_from:

@@ -36,6 +36,8 @@ class SchoolClass(Base):
         primaryjoin="SchoolClass.id == UserAssignment.class_id",
     )
     attends = relationship("Attend", back_populates="class_")
+    boys = relationship("Boy", back_populates="class_")
+    teachers = relationship("Teacher", back_populates="class_")
     follow_ups = relationship("FollowUp", back_populates="class_")
     teacher_checks = relationship("TeacherCheck", back_populates="class_")
     tasks = relationship("Task", back_populates="class_")

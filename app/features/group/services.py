@@ -14,16 +14,22 @@ from app.core.data.common import (
     annotate_follow_ups,
     assignment_ids_for_boys,
     assignment_ids_for_teachers,
+    boy_ids_for_persons,
     commit,
     ensure_boy_access,
     ensure_manager,
+    effective_role_enums,
     get_or_404,
+    group_boy_ids_for_teacher,
+    is_manager,
+    legacy_teacher_id_for_user,
     my_class_ids,
     normalise_name,
     scope_boys,
     scope_church,
     scope_teachers,
     scoped_team,
+    teacher_ids_for_persons,
 )
 from app.features.attendance.models.attend import Attend
 from app.features.boy.models.boy import Boy
@@ -48,25 +54,63 @@ class GroupsService(BaseService):
 
     def visible_boys(self):
         """Boys this login may file under a servant."""
-        if self.user.role == RoleEnum.TEACHER:
+        if (
+            RoleEnum.TEACHER in effective_role_enums(self.user)
+            and not is_manager(self.user)
+        ):
             return self.db.query(Boy).filter(
                 Boy.id.in_(self._group_boy_ids())
             )
         return scope_boys(self.db, self.db.query(Boy), Boy, self.user, Boy.id)
 
     def visible_rows(self):
-        """Group rows this login may see."""
-        if self.user.role == RoleEnum.TEACHER:
-            return (
-                scope_church(self.db.query(Group), Group, self.user)
-                .join(Teacher, Group.teacher_id == Teacher.id)
-                .filter(Group.teacher_id == self.user.teacher_id)
+        """Group rows this login may see (class scope is applied per query)."""
+        return scope_church(self.db.query(Group), Group, self.user)
+
+    def _teacher_assignment_ids(
+        self, teacher_id: int | None = None, class_id: int | None = None
+    ) -> list[int]:
+        tid = (
+            teacher_id
+            if teacher_id is not None
+            else legacy_teacher_id_for_user(self.db, self.user)
+        )
+        if tid is None:
+            return []
+        return assignment_ids_for_teachers(self.db, [tid], class_id)
+
+    def _rows(
+        self,
+        *,
+        class_id: int | None = None,
+        teacher_id: int | None = None,
+        team=None,
+    ):
+        """Group rows filtered by the servant assignment, not a legacy id."""
+        query = self.visible_rows().join(
+            UserAssignment, Group.teacher_assignment_id == UserAssignment.id
+        )
+        if (
+            RoleEnum.TEACHER in effective_role_enums(self.user)
+            and not is_manager(self.user)
+        ):
+            ids = self._teacher_assignment_ids()
+            query = query.filter(Group.teacher_assignment_id.in_(ids or [-1]))
+        if class_id is not None:
+            query = query.filter(UserAssignment.class_id == class_id)
+        if teacher_id is not None:
+            ids = self._teacher_assignment_ids(teacher_id)
+            query = query.filter(Group.teacher_assignment_id.in_(ids or [-1]))
+        if team is not None:
+            query = query.filter(
+                or_(
+                    Group.boy_assignment_id.in_(team.boy_assignment_ids or [-1]),
+                    Group.teacher_assignment_id.in_(
+                        team.teacher_assignment_ids or [-1]
+                    ),
+                )
             )
-        mine = self._class_ids()
-        query = scope_church(
-            self.db.query(Group), Group, self.user
-        ).join(Teacher, Group.teacher_id == Teacher.id)
-        return query if mine is None else query.filter(Teacher.class_id.in_(mine))
+        return query
 
     # ------------------------------------------------------------------ read
     def list(
@@ -92,24 +136,37 @@ class GroupsService(BaseService):
             boys_query = boys_query.filter(Boy.id.in_(team.boy_ids))
         boys_by_id = {boy.id: boy for boy in boys_query.all()}
 
-        rows_query = self.visible_rows()
-        if class_id is not None:
-            rows_query = rows_query.filter(Teacher.class_id == class_id)
-        if teacher_id is not None:
-            rows_query = rows_query.filter(Group.teacher_id == teacher_id)
-        if team is not None:
-            rows_query = rows_query.filter(
-                or_(
-                    Group.boy_id.in_(team.boy_ids),
-                    Group.teacher_id.in_(team.teacher_ids),
-                )
-            )
+        rows_query = self._rows(
+            class_id=class_id, teacher_id=teacher_id, team=team
+        )
+        rows = rows_query.all()
+
+        assignment_ids = {row.teacher_assignment_id for row in rows} | {
+            row.boy_assignment_id for row in rows
+        }
+        assignments = {
+            a.id: a
+            for a in self.db.query(UserAssignment)
+            .filter(UserAssignment.id.in_(assignment_ids or [-1]))
+            .all()
+        }
+        person_ids = {assignment.person_id for assignment in assignments.values()}
+        teacher_map = teacher_ids_for_persons(self.db, person_ids)
+        boy_map = boy_ids_for_persons(self.db, person_ids)
 
         members: dict[int, list[dict]] = {}
-        for row in rows_query.all():
-            boy = boys_by_id.get(row.boy_id)  # a servant's own roster
+        for row in rows:
+            boy_assignment = assignments.get(row.boy_assignment_id)
+            teacher_assignment = assignments.get(row.teacher_assignment_id)
+            if boy_assignment is None or teacher_assignment is None:
+                continue
+            legacy_teacher_id = teacher_map.get(teacher_assignment.person_id)
+            legacy_boy_id = boy_map.get(boy_assignment.person_id)
+            if legacy_teacher_id is None or legacy_boy_id is None:
+                continue
+            boy = boys_by_id.get(legacy_boy_id)  # a servant's own roster
             if boy is not None:
-                members.setdefault(row.teacher_id, []).append(_boy_row(boy))
+                members.setdefault(legacy_teacher_id, []).append(_boy_row(boy))
 
         if team is not None:
             # Keep the boys' current servants even when they are not in the
@@ -217,10 +274,10 @@ class GroupsService(BaseService):
             self._unfile(boy_assignment_id)
             self.db.add(
                 Group(
-                    teacher_id=servant.id,
-                    boy_id=boy.id,
                     teacher_assignment_id=teacher_assignment_id,
                     boy_assignment_id=boy_assignment_id,
+                    teacher_id=servant.id,
+                    boy_id=boy.id,
                     church_id=self.church_for(
                         class_id=boy.class_id, person=boy
                     ),
@@ -298,12 +355,10 @@ class GroupsService(BaseService):
         return my_class_ids(self.db, self.user)
 
     def _group_boy_ids(self) -> list[int]:
-        return [
-            row[0]
-            for row in self.db.query(Group.boy_id).filter(
-                Group.teacher_id == self.user.teacher_id
-            )
-        ]
+        teacher_id = legacy_teacher_id_for_user(self.db, self.user)
+        if teacher_id is None:
+            return []
+        return list(group_boy_ids_for_teacher(self.db, teacher_id))
 
     def _unfile(self, boy_assignment_id: int) -> int:
         return self.db.query(Group).filter(

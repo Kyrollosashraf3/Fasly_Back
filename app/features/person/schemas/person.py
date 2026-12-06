@@ -105,5 +105,18 @@ class PersonResponse(ORMResponse):
     skills: list[str] | None = None
     note: str | None = None
     issue_flag: bool | None = None
+    last_visit_date: date | None = None
     created_at: datetime
     updated_at: datetime | None = None
+
+
+class PersonDirectoryEntry(BaseModel):
+    """A person with the active roles/classes a picker needs."""
+
+    id: int
+    church_id: int
+    full_name: str
+    phone: str | None = None
+    gender: GenderEnum | None = None
+    roles: list[str] = []
+    class_ids: list[int] = []

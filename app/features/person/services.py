@@ -9,7 +9,7 @@ is answered in ``app.core.data.common``.
 from __future__ import annotations
 
 from fastapi import HTTPException, status
-from sqlalchemy.orm import Query
+from sqlalchemy.orm import Query, selectinload
 
 from app.core.data.base import BaseService
 from app.core.data.common import (
@@ -23,6 +23,7 @@ from app.core.data.common import (
 )
 from app.features.person.models.person import Person
 from app.features.person.schemas.person import PersonCreate, PersonUpdate
+from app.features.user_assignment.models.user_assignment import UserAssignment
 
 
 class PersonService(BaseService):
@@ -37,6 +38,44 @@ class PersonService(BaseService):
 
     def get_all(self) -> list[Person]:
         return self.query().order_by(Person.full_name).all()
+
+    def directory(self) -> list[dict]:
+        """Every person in scope with the active roles/classes they hold.
+
+        This is the compact shape a picker needs; the full row stays on
+        ``GET /persons``. Assignments are loaded in one query, not per row.
+        """
+        people = (
+            self.query()
+            .options(
+                selectinload(Person.assignments).joinedload(UserAssignment.role)
+            )
+            .order_by(Person.full_name)
+            .all()
+        )
+        rows: list[dict] = []
+        for person in people:
+            active = [a for a in person.assignments if a.is_active]
+            rows.append(
+                {
+                    "id": person.id,
+                    "church_id": person.church_id,
+                    "full_name": person.full_name,
+                    "phone": person.phone,
+                    "gender": person.gender,
+                    "roles": sorted(
+                        {
+                            a.role.name
+                            for a in active
+                            if a.role is not None
+                        }
+                    ),
+                    "class_ids": sorted(
+                        {a.class_id for a in active if a.class_id is not None}
+                    ),
+                }
+            )
+        return rows
 
     def get_by_id(self, person_id: int) -> Person:
         person = self.query().filter(Person.id == person_id).first()

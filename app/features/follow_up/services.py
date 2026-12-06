@@ -317,14 +317,14 @@ class FollowUpService(BaseService):
         for role_name in VISITOR_ROLES:
             ids.extend(
                 assignment_ids_for_person(
-                    self.db, person_id, class_id, role_name=role_name
+                    self.db, person_id, class_id=class_id, role_names=(role_name,)
                 )
             )
         if not ids:
             for role_name in VISITOR_ROLES:
                 ids.extend(
                     assignment_ids_for_person(
-                        self.db, person_id, None, role_name=role_name
+                        self.db, person_id, class_id=None, role_names=(role_name,)
                     )
                 )
         candidates = [

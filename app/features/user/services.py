@@ -8,21 +8,26 @@ That single rule is what ``pending_signup`` means everywhere in the app.
 from __future__ import annotations
 
 from fastapi import HTTPException, status
-from sqlalchemy.orm import Query
+from sqlalchemy.orm import Query, joinedload
 
 from app.core.auth.security import get_password_hash
 from app.core.data.base import BaseService
 from app.core.data.common import (
     MANAGERS,
+    _available_phone,
     bulk_create,
     commit,
+    deactivate_role_assignments,
     deny,
+    ensure_assignment,
     ensure_manager,
     ensure_my_church,
+    ensure_person_for_legacy,
     ensure_unique,
     get_or_404,
     normalise_name,
     normalise_phone,
+    role_name_for_enum,
     scope_users,
     target_church_id,
 )
@@ -33,6 +38,7 @@ from app.features.school_class.models.general_admin_class import GeneralAdminCla
 from app.features.school_class.models.school_class import SchoolClass
 from app.features.teacher.models.teacher import Teacher
 from app.features.user.models.user import User
+from app.features.user_assignment.models.user_assignment import UserAssignment
 from app.features.user.schemas.user import (
     UserCreate,
     UserImportRow,
@@ -57,7 +63,20 @@ class UserService(BaseService):
     """
 
     def query(self) -> Query:
-        return scope_users(self.db, self.db.query(User), self.user)
+        return scope_users(
+            self.db,
+            self.db.query(User).options(
+                joinedload(User.person)
+                .joinedload(Person.assignments)
+                .joinedload(UserAssignment.role),
+                joinedload(User.person)
+                .joinedload(Person.assignments)
+                .joinedload(UserAssignment.class_),
+                joinedload(User.teacher),
+                joinedload(User.boy),
+            ),
+            self.user,
+        )
 
     def list_users(self) -> list[User]:
         return self.query().order_by(User.phone).all()
@@ -103,6 +122,15 @@ class UserService(BaseService):
         church_id = self._account_church(
             data.church_id, data.teacher_id, data.boy_id, data.person_id
         )
+        # ``ck_users_role_person`` requires person_id for every non-super-admin,
+        # so the directory row must exist before the account is flushed.
+        person = self._resolve_person(
+            person_id=data.person_id,
+            teacher_id=data.teacher_id,
+            boy_id=data.boy_id,
+            church_id=church_id,
+            phone=data.phone,
+        )
         user = User(
             phone=data.phone,
             # no password yet = the owner sets it himself from /auth/signup
@@ -111,11 +139,19 @@ class UserService(BaseService):
             church_id=church_id,
             teacher_id=data.teacher_id,
             boy_id=data.boy_id,
-            person_id=data.person_id,
+            person_id=person.id if person is not None else None,
         )
         self.db.add(user)
+        self.db.flush()
         if data.role == RoleEnum.GENERAL_ADMIN:
-            self.assign_classes(user, data.class_ids)
+            wanted = list(data.class_ids)
+            if not wanted and user.teacher_id is not None:
+                teacher = self.db.get(Teacher, user.teacher_id)
+                if teacher is not None and teacher.class_id is not None:
+                    wanted = [teacher.class_id]
+            self.assign_classes(user, wanted)
+        else:
+            self._sync_assignments(user)
         commit(self.db, f"User create phone={data.phone} role={data.role.value}")
         return user
 
@@ -156,6 +192,9 @@ class UserService(BaseService):
                     church_id=self.church_for(class_id=class_id),
                 )
             )
+        # The GeneralAdminClass rows drive the legacy screen; the assignment
+        # rows are what authorization actually reads, so both stay in step.
+        self._sync_assignments(user, class_ids=wanted)
 
     def set_managed_classes(self, user_id: int, class_ids: list[int]) -> User:
         """``PUT /auth/users/{id}/classes`` - the stage amin's whole class list."""
@@ -173,6 +212,7 @@ class UserService(BaseService):
         user = self.get_user(user_id)
         fields = data.model_dump(exclude_unset=True)
         password = fields.pop("password", None)
+        old_role = user.role
 
         if self.user.role not in MANAGERS:
             return self._reset_own_password(user, fields, password)
@@ -181,6 +221,18 @@ class UserService(BaseService):
         # so a partial PATCH can never leave role and owner out of sync.
         if fields:
             self._ensure_merged_row_valid(user, fields)
+
+        merged_role = fields.get("role", user.role)
+        if user.person_id is None and merged_role != RoleEnum.SUPER_ADMIN:
+            person = self._resolve_person(
+                person_id=fields.get("person_id"),
+                teacher_id=fields.get("teacher_id", user.teacher_id),
+                boy_id=fields.get("boy_id", user.boy_id),
+                church_id=fields.get("church_id", user.church_id),
+                phone=fields.get("phone", user.phone),
+            )
+            if person is not None:
+                user.person_id = person.id
 
         if "phone" in fields:
             ensure_unique(
@@ -210,6 +262,27 @@ class UserService(BaseService):
             user.church_id = target_church_id(self.db, self.user, fields["church_id"])
         if password:
             user.password_hash = get_password_hash(password)
+
+        if fields:
+            self.db.flush()
+            # A role change retires the previous role's assignment so the old
+            # scope cannot linger after the account was reclassified.
+            if old_role != user.role:
+                old_name = role_name_for_enum(old_role)
+                person = self._ensure_user_person(user)
+                if (
+                    person is not None
+                    and old_name is not None
+                    and user.church_id is not None
+                ):
+                    deactivate_role_assignments(
+                        self.db,
+                        person_id=person.id,
+                        church_id=user.church_id,
+                        role_name=old_name,
+                        keep_class_ids=[],
+                    )
+            self._sync_assignments(user)
 
         commit(self.db, f"User update id={user_id}")
         return user
@@ -264,6 +337,153 @@ class UserService(BaseService):
         return user
 
     # -------------------------------------------------------------- internals
+    def _resolve_person(
+        self,
+        *,
+        person_id: int | None,
+        teacher_id: int | None,
+        boy_id: int | None,
+        church_id: int | None,
+        phone: str | None,
+    ) -> Person | None:
+        """The directory row behind an account, creating the bridge if needed.
+
+        Call this *before* the login is added to the session: the person row
+        must have an id by the time ``users.person_id`` is flushed.
+        """
+        if person_id is not None:
+            person = self.db.get(Person, person_id)
+            if person is not None:
+                return person
+        if boy_id is not None:
+            boy = self.db.get(Boy, boy_id)
+            if boy is not None:
+                person, _ = ensure_person_for_legacy(
+                    self.db,
+                    boy,
+                    name_attr="boy_name",
+                    role_name="BOY",
+                    is_boy=True,
+                    class_id=boy.class_id,
+                )
+                return person
+        if teacher_id is not None:
+            teacher = self.db.get(Teacher, teacher_id)
+            if teacher is not None:
+                person, _ = ensure_person_for_legacy(
+                    self.db,
+                    teacher,
+                    name_attr="teacher_name",
+                    role_name="TEACHER",
+                    is_boy=False,
+                    class_id=teacher.class_id,
+                )
+                return person
+        if church_id is None:
+            return None
+        # A role with no legacy boy/servant row (for example a church amin
+        # without a servant record) still needs a directory row to hang its
+        # assignment off.
+        person = Person(
+            church_id=church_id,
+            full_name=phone or "",
+            phone=_available_phone(self.db, phone),
+        )
+        self.db.add(person)
+        self.db.flush()
+        return person
+
+    def _ensure_user_person(self, user: User) -> Person | None:
+        """Resolve (or create) the unified person behind a login.
+
+        ``users.person_id`` is the source of truth; the legacy ``teacher_id``
+        / ``boy_id`` columns are used only to backfill it when it is empty.
+        """
+        if user.person_id is not None:
+            person = self.db.get(Person, user.person_id)
+            if person is not None:
+                return person
+
+        person = self._resolve_person(
+            person_id=None,
+            teacher_id=user.teacher_id,
+            boy_id=user.boy_id,
+            church_id=user.church_id,
+            phone=user.phone,
+        )
+        if person is not None:
+            user.person_id = person.id
+        return person
+
+    def _managed_class_ids(self, user: User) -> list[int]:
+        """Classes a stage amin already answers for."""
+        ids = {
+            assignment.class_id
+            for assignment in user.active_assignments
+            if assignment.role is not None
+            and assignment.role.name == "GENERAL_ADMIN"
+            and assignment.class_id is not None
+        }
+        if not ids and user.teacher_id is not None:
+            teacher = self.db.get(Teacher, user.teacher_id)
+            if teacher is not None:
+                ids = {link.class_id for link in teacher.managed_classes}
+                if not ids and teacher.class_id is not None:
+                    ids = {teacher.class_id}
+        return sorted(ids)
+
+    def _sync_assignments(
+        self, user: User, *, class_ids: list[int] | None = None
+    ) -> list:
+        """Make the account's active assignments match its role and classes."""
+        if user.role == RoleEnum.SUPER_ADMIN:
+            return []
+        person = self._ensure_user_person(user)
+        if person is None or user.church_id is None:
+            return []
+        role_name = role_name_for_enum(user.role)
+        if role_name is None:
+            return []
+
+        if user.role == RoleEnum.GENERAL_ADMIN:
+            wanted = (
+                list(class_ids)
+                if class_ids is not None
+                else self._managed_class_ids(user)
+            )
+        elif user.role == RoleEnum.USER:
+            boy = self.db.get(Boy, user.boy_id) if user.boy_id is not None else None
+            wanted = [boy.class_id] if boy is not None else []
+        else:
+            teacher = (
+                self.db.get(Teacher, user.teacher_id)
+                if user.teacher_id is not None
+                else None
+            )
+            # A servant account keeps his class; a class-less amin gets the
+            # church-wide (NULL class) assignment the migration also writes.
+            wanted = [teacher.class_id] if teacher is not None else [None]
+
+        wanted = list(dict.fromkeys(wanted))
+        rows = [
+            ensure_assignment(
+                self.db,
+                person_id=person.id,
+                church_id=user.church_id,
+                role_name=role_name,
+                class_id=class_id,
+            )
+            for class_id in wanted
+        ]
+        deactivate_role_assignments(
+            self.db,
+            person_id=person.id,
+            church_id=user.church_id,
+            role_name=role_name,
+            keep_class_ids=wanted,
+        )
+        return rows
+
     def _ensure_merged_row_valid(self, user: User, fields: dict) -> None:
         role = fields.get("role", user.role)
         teacher_id = fields.get("teacher_id", user.teacher_id)
