@@ -32,7 +32,6 @@ __all__ = [
     "groups_router",
     "locations_router",
     "subscriptions_router",
-    "servant_trip_subscriptions_router",
     "teams_router",
     "team_members_router",
     "notifications_router",

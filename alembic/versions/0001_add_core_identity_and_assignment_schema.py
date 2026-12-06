@@ -20,7 +20,7 @@ depends_on = None
 def upgrade() -> None:
     # Composite unique keys on existing anchor tables so child tables can
     # enforce same-church integrity with composite foreign keys.
-    op.create_unique_constraint("uq_classes_id_church", "classes", ["id", "church_id"])
+    op.create_unique_constraint("uq_classes_id_church", "school_classes", ["id", "church_id"])
     op.create_unique_constraint("uq_tasks_id_church", "tasks", ["id", "church_id"])
     op.create_unique_constraint("uq_trips_id_church", "trips", ["id", "church_id"])
 
@@ -143,7 +143,7 @@ def upgrade() -> None:
         ),
         sa.ForeignKeyConstraint(
             ["class_id", "church_id"],
-            ["classes.id", "classes.church_id"],
+            ["school_classes.id", "school_classes.church_id"],
             name="fk_user_assigns_class_church",
             ondelete="RESTRICT",
         ),
@@ -181,7 +181,7 @@ def upgrade() -> None:
         ),
         sa.ForeignKeyConstraint(
             ["class_id", "church_id"],
-            ["classes.id", "classes.church_id"],
+            ["school_classes.id", "school_classes.church_id"],
             name="fk_teams_class_church",
             ondelete="RESTRICT",
         ),
@@ -265,7 +265,7 @@ def upgrade() -> None:
         ),
         sa.ForeignKeyConstraint(
             ["class_id", "church_id"],
-            ["classes.id", "classes.church_id"],
+            ["school_classes.id", "school_classes.church_id"],
             name="fk_trip_assigns_class_church",
             ondelete="RESTRICT",
         ),
@@ -557,4 +557,4 @@ def downgrade() -> None:
 
     op.drop_constraint("uq_trips_id_church", "trips", type_="unique")
     op.drop_constraint("uq_tasks_id_church", "tasks", type_="unique")
-    op.drop_constraint("uq_classes_id_church", "classes", type_="unique")
+    op.drop_constraint("uq_classes_id_church", "school_classes", type_="unique")

@@ -27,10 +27,12 @@ class Task(Base):
     value = Column(Integer, nullable=False, default=0)
     class_id = Column(
         Integer,
-        ForeignKey("classes.id", ondelete="RESTRICT"),
+        ForeignKey("school_classes.id", ondelete="RESTRICT"),
         nullable=False,
         index=True,
     )
+    
+
     created_at = Column(Date, nullable=False, default=date.today, index=True)
     status = Column(String(20), nullable=False, default="active", index=True)
 

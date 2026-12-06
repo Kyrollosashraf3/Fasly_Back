@@ -31,7 +31,7 @@ class TaskValue(Base):
         ),
         ForeignKeyConstraint(
             ["class_id", "church_id"],
-            ["classes.id", "classes.church_id"],
+            ["school_classes.id", "school_classes.church_id"],
             name="fk_task_values_class_church",
             ondelete="RESTRICT",
         ),

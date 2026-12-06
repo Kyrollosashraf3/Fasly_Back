@@ -29,7 +29,7 @@ TENANT_TABLES = (
     "users",
     "persons",
     "user_assigns",
-    "classes",
+    "school_classes",
     "groups",
     "attends",
     "follow_ups",
@@ -53,7 +53,8 @@ _ROLE_SEED = (
     (3, "ADMIN", "Class amin"),
     (4, "GENERAL_ADMIN", "Stage amin over assigned classes"),
     (5, "ABONA", "Church amin (all classes in one church)"),
-    (6, "ASSEST", "Assistant / helper role"),
+    (6, "SUPER_ADMIN", "developer"),
+    (7, "ASSEST", "Assistant / helper role"),
 )
 
 

@@ -25,7 +25,7 @@ from app.routes import (
     attendance_router,
     auth_router,
     base_router,
-    boys_router,
+    
     churches_router,
     classes_router,
     dashboard_router,
@@ -36,13 +36,12 @@ from app.routes import (
     persons_router,
     roles_router,
     subscriptions_router,
-    servant_trip_subscriptions_router,
     team_members_router,
     teams_router,
     task_values_router,
     tasks_router,
     teacher_checks_router,
-    teachers_router,
+    
     trip_attendance_router,
     trips_router,
     user_assignments_router,
@@ -114,11 +113,11 @@ class FaslyApplication:
         for router in (
             base_router,
             auth_router,
-            boys_router,
+            
             classes_router,
             churches_router,
             groups_router,
-            teachers_router,
+            
             teams_router,
             team_members_router,
             attendance_router,
@@ -128,7 +127,6 @@ class FaslyApplication:
             trips_router,
             trip_attendance_router,
             subscriptions_router,
-            servant_trip_subscriptions_router,
             notifications_router,
             persons_router,
             roles_router,

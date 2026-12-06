@@ -3,7 +3,7 @@ from sqlalchemy.orm import relationship
 
 from app.db.database import Base
 
-TABLE = "classes"
+TABLE = "school_classes"
 
 
 class SchoolClass(Base):

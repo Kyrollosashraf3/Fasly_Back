@@ -63,3 +63,4 @@ class GeneralAdminClass(Base):
             f"<GeneralAdminClass id={self.id} "
             f"teacher_assignment_id={self.teacher_assignment_id} class_id={self.class_id}>"
         )
+
