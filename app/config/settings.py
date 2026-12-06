@@ -74,7 +74,7 @@ class Settings(BaseSettings):
 
 
 # Create singleton instance
-settings = Settings() xxxx
+settings = Settings()
 
 
 def get_settings():
