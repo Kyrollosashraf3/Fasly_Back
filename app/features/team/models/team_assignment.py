@@ -1,10 +1,13 @@
-"""A person assignment linked to a team within the same church."""
+"""A person assignment linked to a team.
+
+The church is implied by the team (``teams.church_id``), so this table carries
+no ``church_id`` of its own.
+"""
 
 from sqlalchemy import (
     Column,
     DateTime,
     ForeignKey,
-    ForeignKeyConstraint,
     Integer,
     UniqueConstraint,
     func,
@@ -17,18 +20,6 @@ from app.db.database import Base
 class TeamAssignment(Base):
     __tablename__ = "team_assignments"
     __table_args__ = (
-        ForeignKeyConstraint(
-            ["team_id", "church_id"],
-            ["teams.id", "teams.church_id"],
-            name="fk_team_assignments_team_church",
-            ondelete="CASCADE",
-        ),
-        ForeignKeyConstraint(
-            ["assignment_id", "church_id"],
-            ["user_assigns.id", "user_assigns.church_id"],
-            name="fk_team_assignments_assignment_church",
-            ondelete="RESTRICT",
-        ),
         UniqueConstraint(
             "team_id",
             "assignment_id",
@@ -37,19 +28,24 @@ class TeamAssignment(Base):
     )
 
     id = Column(Integer, primary_key=True, index=True)
-    church_id = Column(
+    team_id = Column(
         Integer,
-        ForeignKey("churches.id", ondelete="RESTRICT"),
+        ForeignKey("teams.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
-    team_id = Column(Integer, nullable=False)
-    assignment_id = Column(Integer, nullable=False, index=True)
+    assignment_id = Column(
+        Integer,
+        ForeignKey("user_assigns.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
     created_at = Column(
-        DateTime(timezone=True), nullable=False, server_default=func.now()
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
     )
 
-    church = relationship("Church", viewonly=True)
     team = relationship(
         "Team",
         back_populates="assignments",

@@ -19,6 +19,7 @@ from app.core.data.common import (
     ensure_manager,
     ensure_my_class,
     has_role,
+    is_manager,
     is_unrestricted,
     my_class_ids,
     owner_class_id,

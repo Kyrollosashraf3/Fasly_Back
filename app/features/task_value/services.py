@@ -66,7 +66,6 @@ class TaskValueService(BaseService):
         return query.options(
             joinedload(TaskValue.boy_assignment).joinedload(UserAssignment.person),
             joinedload(TaskValue.task),
-            joinedload(TaskValue.teacher),
         )
 
     @staticmethod
@@ -196,7 +195,7 @@ class TaskValueService(BaseService):
             boy_assignment_id=boy_assignment.id,
             action_date=data.action_date or date.today(),
             received=bool(data.received),
-            created_by=self.user.teacher_id,
+            created_by=self.user_id,
         )
         self.db.add(record)
         commit(

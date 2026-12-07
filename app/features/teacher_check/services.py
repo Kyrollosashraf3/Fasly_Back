@@ -34,6 +34,9 @@ class TeacherCheckService(WeeklySheetService):
     person_attr = "teacher_assignment"
     person_label = "Servant"
     label = "Teacher check"
+    # `teacher_id` is the wire name of `teacher_assignment_id` and a read-only
+    # property on the model, so an incoming payload must not try to set it.
+    IDENTITY = ("date", "teacher_id", "teacher_assignment_id")
 
     def query(self):
         return scope_checks(self.db, self.db.query(TeacherCheck), self.user)

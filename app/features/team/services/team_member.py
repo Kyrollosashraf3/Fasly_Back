@@ -95,7 +95,6 @@ class TeamMemberService(BaseService):
             )
         row = TeamAssignment(
             team_id=team.id,
-            church_id=team.church_id,
             assignment_id=assignment.id,
         )
         self.db.add(row)
@@ -114,7 +113,6 @@ class TeamMemberService(BaseService):
             self.db.add(
                 TeamAssignment(
                     team_id=team.id,
-                    church_id=team.church_id,
                     assignment_id=assignment.id,
                 )
             )
@@ -143,7 +141,6 @@ class TeamMemberService(BaseService):
                 detail="That member is already in the team.",
             )
         row.team_id = team.id
-        row.church_id = team.church_id
         row.assignment_id = assignment.id
         commit(self.db, f"Team member update id={row_id}")
         return self._serialize([row])[0]
