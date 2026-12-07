@@ -146,6 +146,55 @@ def _normalise_sheet_flags() -> None:
     logger.info("Weekly sheet flags normalised to TRUE/NULL")
 
 
+def _ensure_trip_assign_church_id() -> None:
+    """Give an older ``trip_assigns`` the ``church_id`` the model expects.
+
+    A trip's classes/participant types live in ``trip_assigns``, each row tied
+    to its church by a composite foreign key. A database created before that
+    column existed keeps the old table: ``create_all`` adds missing *tables*,
+    never missing *columns*. Every read of a trip's assignments then dies with
+    ``UndefinedColumn: trip_assigns.church_id`` and the whole رحلتي screen
+    answers 500 (which the browser reports as a lost connection).
+
+    Backfill from the parent trip and make the column NOT NULL as the model
+    declares it. Idempotent: after the first boot it is a no-op.
+    """
+    if engine.dialect.name != "postgresql":
+        return
+    with engine.begin() as conn:
+        conn.execute(
+            text("ALTER TABLE trip_assigns ADD COLUMN IF NOT EXISTS church_id INTEGER")
+        )
+        conn.execute(
+            text(
+                "UPDATE trip_assigns AS a SET church_id = t.church_id "
+                "FROM trips AS t "
+                "WHERE a.trip_id = t.id AND a.church_id IS NULL"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_trip_assigns_church_id "
+                "ON trip_assigns (church_id)"
+            )
+        )
+        # A row whose trip is gone cannot be backfilled; leave it NULL there and
+        # keep the column nullable instead of failing every boot over dead data.
+        missing = conn.execute(
+            text("SELECT count(*) FROM trip_assigns WHERE church_id IS NULL")
+        ).scalar_one()
+        if missing:
+            logger.warning(
+                "trip_assigns: %d row(s) without a parent trip - church_id left NULL",
+                missing,
+            )
+        else:
+            conn.execute(
+                text("ALTER TABLE trip_assigns ALTER COLUMN church_id SET NOT NULL")
+            )
+    logger.info("trip_assigns.church_id ready")
+
+
 def create_tables() -> None:
     """Ensure all ORM tables exist on fresh DBs and baseline roles/church are seeded.
 
@@ -183,6 +232,7 @@ def create_tables() -> None:
 
     Base.metadata.create_all(bind=engine)
     _normalise_sheet_flags()
+    _ensure_trip_assign_church_id()
     _seed_roles()
     _ensure_default_church()
 

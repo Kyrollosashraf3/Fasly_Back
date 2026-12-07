@@ -61,6 +61,7 @@ _ASSIGNMENT_NAME_TO_ROLE_ENUM: dict[str, RoleEnum] = {
     "ADMIN": RoleEnum.ADMIN,
     "GENERAL_ADMIN": RoleEnum.GENERAL_ADMIN,
     "ABONA": RoleEnum.ABONA,
+    "ASSISTANT": RoleEnum.ASSISTANT,
 }
 
 STAFF_ASSIGNMENT_ROLES = ("TEACHER", "ADMIN", "GENERAL_ADMIN", "ABONA")
@@ -1459,3 +1460,41 @@ def deactivate_role_assignments(
     for row in rows:
         if row.class_id not in keep:
             row.is_active = False
+
+
+# ====================================================== confession visits
+
+
+def my_father_assignment(
+    db: Session, user: User, *, church_id: int | None = None
+) -> UserAssignment | None:
+    """The active ``ABONA`` assignment this login holds in the working church.
+
+    There is no ``fathers`` table: a father is a person with an active
+    ``ABONA`` row in ``user_assigns``, and ``father_id`` on the wire is that
+    row's id (the same convention as ``boy_id`` / ``teacher_id``).
+    """
+    rows = user_active_assignments(db, user, role_names=("ABONA",), church_id=church_id)
+    return rows[0] if rows else None
+
+
+def is_assistant(user: User) -> bool:
+    """The secretary (سكرتارية) account that books and confirms appointments."""
+    return has_role(user, RoleEnum.ASSISTANT)
+
+
+def ensure_visit_staff(db: Session, user: User) -> None:
+    """403 unless the login is a father, a secretary, or the platform owner."""
+    if is_unrestricted(user):
+        return
+    if is_assistant(user) or my_father_assignment(db, user) is not None:
+        return
+    deny("الاعترافات ومواظبتها متاحة لأبونا أو السكرتارية.")
+
+
+def ensure_father(db: Session, user: User) -> UserAssignment:
+    """The calling father's own assignment, or 403."""
+    assignment = my_father_assignment(db, user)
+    if assignment is None:
+        deny("الدخول ده لأبونا بس.")
+    return assignment

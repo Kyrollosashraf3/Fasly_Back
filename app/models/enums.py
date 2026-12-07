@@ -23,9 +23,11 @@ class RoleEnum(str, Enum):
     GENERAL_ADMIN = "general_admin"
     ABONA = "abona"
     SUPER_ADMIN = "super_admin"
+    ASSISTANT = "assistant"
 
 ROLE_ENUM_NAME = "role_enum"
 SUBSCRIPTION_TYPE_ENUM_NAME = "subscription_type_enum"
+VISIT_REQ_STATUS_ENUM_NAME = "visit_req_status"
 
 ###########################
 
@@ -80,6 +82,19 @@ class SubscriptionTypeEnum(str, Enum):
     """نوع الحركة المالية للولد في الرحلة."""
     CHARGE = "charge"    # مصروف (دفع)
     RECOVER = "recover"  # استرداد (رد)
+
+
+class VisitReqStatus(str, Enum):
+    """حالة طلب حجز ميعاد اعتراف.
+
+    ``pending`` بيحجز الميعاد فورًا. ``approved`` بيأكده. ``rejected`` و
+    ``cancelled`` نهائيين وبيرجّعوا الميعاد للمتاح.
+    """
+
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    CANCELLED = "cancelled"
 
 
 class SkillEnum(str, Enum):
