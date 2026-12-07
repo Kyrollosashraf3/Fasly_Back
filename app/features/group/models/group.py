@@ -16,7 +16,11 @@ TABLE = "groups"
 
 
 class Group(Base):
-    """Servant follow-up group membership: one row per assignment pair."""
+    """Servant follow-up group membership: one row per assignment pair.
+
+    A boy may sit in several servants' groups at once (two servants sharing
+    him, or a team split), so only the *pair* is unique.
+    """
 
     __tablename__ = TABLE
     __table_args__ = (
@@ -36,10 +40,6 @@ class Group(Base):
             "teacher_assignment_id",
             "boy_assignment_id",
             name="uq_groups_teacher_assignment_boy_assignment",
-        ),
-        UniqueConstraint(
-            "boy_assignment_id",
-            name="uq_groups_boy_assignment",
         ),
         Index("ix_groups_boy_assignment", "boy_assignment_id"),
         Index("ix_groups_teacher_assignment", "teacher_assignment_id"),

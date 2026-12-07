@@ -92,6 +92,11 @@ class TeacherCheck(Base):
     recorder = relationship("User", back_populates="teacher_checks")
 
     @property
+    def teacher_id(self) -> int:
+        """Legacy alias: the wire calls the servant assignment ``teacher_id``."""
+        return self.teacher_assignment_id
+
+    @property
     def teacher_name(self) -> str | None:
         if self.teacher_assignment is not None and self.teacher_assignment.person is not None:
             return self.teacher_assignment.person.full_name

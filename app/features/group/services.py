@@ -200,8 +200,8 @@ class GroupsService(BaseService):
 
     # ----------------------------------------------------------------- write
     def assign(self, teacher_id: int, boy_ids: list[int]) -> dict:
-        """Put boys under a servant - a boy belongs to exactly one group, so
-        the previous row is dropped before the new one is added.
+        """Put boys under a servant - a boy may be in several groups at once,
+        so his other servants keep him.
 
         ``teacher_id`` is the servant's assignment id and ``boy_ids`` are BOY
         assignment ids; both must be active in the same church and class.
@@ -234,7 +234,8 @@ class GroupsService(BaseService):
                         f"'{servant.person.full_name}' are not in the same class."
                     ),
                 )
-            self._unfile(boy.id)
+            if self._pair_exists(servant.id, boy.id):
+                continue
             self.db.add(
                 Group(
                     teacher_assignment_id=servant.id,
@@ -251,8 +252,9 @@ class GroupsService(BaseService):
             "assigned": assigned,
         }
 
-    def unassign(self, boy_ids: list[int]) -> dict:
-        """Take boys (BOY assignment ids) out of whatever group they are in."""
+    def unassign(self, boy_ids: list[int], teacher_id: int | None = None) -> dict:
+        """Take boys (BOY assignment ids) out of one servant's group, or out of
+        every group when no ``teacher_id`` is given."""
         ensure_manager(self.user)
         removed = 0
         for boy_id in dict.fromkeys(boy_ids):
@@ -264,8 +266,8 @@ class GroupsService(BaseService):
                 label="Boy",
             )
             ensure_boy_access(self.db, self.user, boy)
-            removed += self._unfile(boy.id)
-        commit(self.db, f"Group unassign boys={removed}")
+            removed += self._unfile(boy.id, teacher_id)
+        commit(self.db, f"Group unassign boys={removed} teacher={teacher_id}")
         return {"removed": removed}
 
     def import_rows(self, rows: list[dict]) -> dict:
@@ -312,12 +314,26 @@ class GroupsService(BaseService):
             return []
         return list(group_boy_ids_for_teacher(self.db, ids))
 
-    def _unfile(self, boy_assignment_id: int) -> int:
+    def _pair_exists(self, teacher_assignment_id: int, boy_assignment_id: int) -> bool:
         return (
-            self.db.query(Group)
-            .filter(Group.boy_assignment_id == boy_assignment_id)
-            .delete(synchronize_session=False)
+            self.db.query(Group.id)
+            .filter(
+                Group.teacher_assignment_id == teacher_assignment_id,
+                Group.boy_assignment_id == boy_assignment_id,
+            )
+            .first()
+            is not None
         )
+
+    def _unfile(
+        self, boy_assignment_id: int, teacher_assignment_id: int | None = None
+    ) -> int:
+        query = self.db.query(Group).filter(
+            Group.boy_assignment_id == boy_assignment_id
+        )
+        if teacher_assignment_id is not None:
+            query = query.filter(Group.teacher_assignment_id == teacher_assignment_id)
+        return query.delete(synchronize_session=False)
 
     def _find_servant(self, name: str, class_id: int) -> UserAssignment:
         wanted = normalise_name(name)
