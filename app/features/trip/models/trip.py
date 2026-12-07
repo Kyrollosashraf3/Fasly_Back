@@ -57,6 +57,18 @@ class Trip(Base):
     )
 
     @property
+    def class_id(self) -> int | None:
+        """الفصل الأساسي، للقراءة فقط — الفصول الحقيقية في ``assignments``."""
+        ids = self.class_ids
+        return ids[0] if ids else None
+
+    @property
+    def target_type(self) -> str | None:
+        """نوع المستهدف للرحلة (كل تعييناتها من نفس النوع)، للقراءة فقط."""
+        types = self.target_types
+        return types[0] if len(types) == 1 else None
+
+    @property
     def class_ids(self) -> list[int]:
         return sorted({assignment.class_id for assignment in self.assignments})
 

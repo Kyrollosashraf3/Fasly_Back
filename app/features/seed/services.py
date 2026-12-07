@@ -1,4 +1,13 @@
-"""Idempotent demonstration data for two isolated churches."""
+"""Idempotent demonstration data for one church.
+
+The church is filled with a ready-to-try Sunday school: four classes, ten
+servants spread over them, twenty boys (five per class) with their follow-up
+groups, the last six Fridays of attendance, and this week's follow-ups.
+Everything is looked up before it is written, so running it twice creates
+nothing new.
+
+Every account it creates logs in with ``DEMO_PASSWORD``.
+"""
 
 from __future__ import annotations
 
@@ -8,47 +17,100 @@ from fastapi import HTTPException, status
 
 from app.core.auth.security import get_password_hash
 from app.core.data.base import BaseService
+from app.core.data.common import commit
 from app.features.attendance.models.attend import Attend
 from app.features.church.models.church import Church
-from app.features.person.models.person import Person
-from app.features.role.models.role import Role
-from app.models.enums import (
-    FollowEnum,
-    GenderEnum,
-    RoleEnum,
-    SubscriptionTypeEnum,
-)
 from app.features.follow_up.models.follow_up import FollowUp
 from app.features.group.models.group import Group
+from app.features.person.models.person import Person
+from app.features.role.models.role import Role
 from app.features.school_class.models.school_class import SchoolClass
-from app.features.subscription.models.subscription import Subscription
-from app.features.task.models.task import Task
-from app.features.task_value.models.task_value import TaskValue
-from app.features.trip.models.trip import Trip
-from app.features.trip_attendance.models.trip_attendance import TripAttendance
 from app.features.user.models.user import User
 from app.features.user_assignment.models.user_assignment import UserAssignment
+from app.models.enums import FollowEnum, GenderEnum, RoleEnum
 
+#: Password of every login this endpoint creates.
+DEMO_PASSWORD = "123456"
 
-BOY_NAMES = {
+#: How many Fridays are recorded, counting back from today.
+SESSIONS = 6
+
+#: Five boys per class - twenty in all.
+BOY_NAMES: dict[str, list[str]] = {
     "أولي ابتدائي": [
-        "آدم أحمد محمود", "أمير محمد حسن", "أنطونيوس مينا عادل", "إبرام فادي جرجس",
-        "باسم كريم سمير", "بيشوي رامي فوزي", "جورج بيتر نبيل", "حنا مينا عاطف",
-        "زياد أحمد إبراهيم", "سيف يوسف سامح", "فارس عماد حمدي", "كيرلس أشرف فخري",
-        "مينا وائل صبري", "ملاك رامي عادل", "مارك تامر عاطف", "مايكل فادي سمير",
-        "يوسف شادي مجدي", "ياسين خالد محمود", "رامي بيشوي نادر", "عمر هاني فؤاد",
+        "آدم أحمد محمود",
+        "أمير محمد حسن",
+        "أنطونيوس مينا عادل",
+        "إبرام فادي جرجس",
+        "باسم كريم سمير",
     ],
     "تانية ابتدائي": [
-        "أبانوب عمرو جرجس", "أحمد مينا فايز", "إيليا رامي عادل", "بطرس فادي نجيب",
-        "توني بيشوي عاطف", "جوزيف كريم حنا", "حازم شريف محمود", "دانيال مينا مجدي",
-        "رؤوف سامح فؤاد", "سامي بيتر جرجس", "شادي أحمد ناصر", "فادي رامي حبيب",
-        "فيلوباتير مينا عادل", "كريم وائل يوسف", "لوقا عادل جرجس", "مينا نبيل فخري",
-        "ميناوي بيشوي سامح", "نعيم عماد مكرم", "هاني تامر جاد", "يوسف رامي صبحي",
+        "أبانوب عمرو جرجس",
+        "أحمد مينا فايز",
+        "إيليا رامي عادل",
+        "بطرس فادي نجيب",
+        "توني بيشوي عاطف",
+    ],
+    "تالتة ابتدائي": [
+        "جورج بيتر نبيل",
+        "حنا مينا عاطف",
+        "زياد أحمد إبراهيم",
+        "سيف يوسف سامح",
+        "فارس عماد حمدي",
+    ],
+    "رابعة ابتدائي": [
+        "كيرلس أشرف فخري",
+        "مينا وائل صبري",
+        "ملاك رامي عادل",
+        "مارك تامر عاطف",
+        "مايكل فادي سمير",
     ],
 }
 
+#: Ten servants over the four classes (3 + 3 + 2 + 2).
+SERVANT_NAMES: dict[str, list[str]] = {
+    "أولي ابتدائي": ["مينا فوزي عزيز", "بيشوي صبري حنا", "كريم مجدي سمير"],
+    "تانية ابتدائي": ["أندرو نبيل شاكر", "رامي عاطف فؤاد", "شادي سمير حبيب"],
+    "تالتة ابتدائي": ["بيتر ماجد فخري", "مايكل عادل صبري"],
+    "رابعة ابتدائي": ["يوسف شريف حنا", "ديفيد أشرف نبيل"],
+}
+
+#: Session indexes (0 = oldest) a boy is away for. The last boy of every class
+#: misses five of the six Fridays, so «المتكرر غيابهم» is never empty.
+ABSENCE_PATTERN: dict[int, frozenset[int]] = {
+    2: frozenset({3}),
+    3: frozenset({0, 2, 4}),
+    4: frozenset({0, 1, 2, 4, 5}),
+}
+
+#: Follow-up outcome and note, picked by position.
+FOLLOW_PLAN: tuple[tuple[FollowEnum, str], ...] = (
+    (FollowEnum.VISIT, "زيارة منزلية - الأسرة متعاونة"),
+    (FollowEnum.CALL, "اتصال تليفوني - الحالة بخير"),
+    (FollowEnum.WHATSAPP, "رسالة واتساب - تأكيد حضور الجمعة"),
+    (FollowEnum.NO_ANSWER, "مفيش رد - محتاج متابعة"),
+)
+
+
+def _sessions(today: date, count: int) -> list[date]:
+    """The last ``count`` Fridays up to today, oldest first."""
+    day = today
+    while day.weekday() != 4:  # Friday
+        day -= timedelta(days=1)
+    return [day - timedelta(weeks=step) for step in reversed(range(count))]
+
+
+def _boy_phone(class_number: int, boy_index: int) -> str:
+    return f"0111{class_number}{boy_index + 1:02d}0000"
+
+
+def _servant_phone(class_number: int, servant_index: int) -> str:
+    return f"0122{class_number}{servant_index + 1:02d}0000"
+
 
 class SeedService(BaseService):
+    """Create the demo church data, or bring an existing one up to date."""
+
     def seed(self) -> dict:
         if self.user.role != RoleEnum.SUPER_ADMIN:
             raise HTTPException(
@@ -56,548 +118,333 @@ class SeedService(BaseService):
                 detail="فقط أدمن عام يقدر ينشئ بيانات التجربة.",
             )
 
-        password_hash = get_password_hash("123456")
+        self.password_hash = get_password_hash(DEMO_PASSWORD)
+        church = self._church()
+        boy_role = self._role("BOY", "Boy / student member in a class")
+        teacher_role = self._role("TEACHER", "Servant / teacher in a class")
+
         today = date.today()
-        boy_role = self.db.query(Role).filter(Role.name == "BOY").first()
-        if boy_role is None:
-            boy_role = Role(name="BOY")
-            self.db.add(boy_role)
-            self.db.flush()
-        teacher_role = self.db.query(Role).filter(Role.name == "TEACHER").first()
-        if teacher_role is None:
-            teacher_role = Role(name="TEACHER")
-            self.db.add(teacher_role)
-            self.db.flush()
-        abona_role = self.db.query(Role).filter(Role.name == "ABONA").first()
-        if abona_role is None:
-            abona_role = Role(name="ABONA", description="Church amin")
-            self.db.add(abona_role)
-            self.db.flush()
+        sessions = _sessions(today, SESSIONS)
+        year_start = today.year if today.month >= 9 else today.year - 1
         counts = {
-            "churches": 0,
             "classes": 0,
-            "teachers": 0,
+            "servants": 0,
             "boys": 0,
             "persons": 0,
             "assignments": 0,
-            "users": 0,
+            "accounts": 0,
             "groups": 0,
-            "followups": 0,
             "attendance": 0,
-            "trips": 0,
-            "subscriptions": 0,
-            "tasks": 0,
-            "task_values": 0,
-            "trip_attendance": 0,
+            "follow_ups": 0,
         }
 
-        tenant_specs = [
-            {
-                "name": "كنيسة الشهيد مارجرجس",
-                "region": "القاهرة",
-                "address": "القاهرة الجديدة",
-                "phone": "01000000001",
-                "church_code": "1",
-                "coords": (30.1971163, 31.3534442),
-            },
-            {
-                "name": "كنيسة القديس العظيم مرقس",
-                "region": "القاهرة",
-                "address": "القاهرة الجديدة",
-                "phone": "01000000002",
-                "church_code": "2",
-                "coords": (30.1971163, 31.3534442),
-            },
-        ]
+        for class_number, (class_name, boy_names) in enumerate(
+            BOY_NAMES.items(), start=1
+        ):
+            class_record = self._class(church, class_name, year_start, counts)
 
-        for church_index, spec in enumerate(tenant_specs):
-            church = (
-                self.db.query(Church)
-                .filter(Church.name == spec["name"])
-                .first()
-            )
-            if church is None:
-                church = Church(
-                    name=spec["name"],
-                    region=spec["region"],
-                    address=spec["address"],
-                    phone=spec["phone"],
-                    is_active=True,
+            servants: list[tuple[UserAssignment, User]] = []
+            for servant_index, servant_name in enumerate(
+                SERVANT_NAMES[class_name]
+            ):
+                person, created = self._person(
+                    church,
+                    servant_name,
+                    _servant_phone(class_number, servant_index),
+                    gender=GenderEnum.MALE,
                 )
-                self.db.add(church)
-                self.db.flush()
-                counts["churches"] += 1
+                counts["persons"] += int(created)
+                counts["servants"] += int(created)
+                assignment, created = self._assignment(
+                    church, person, teacher_role, class_record
+                )
+                counts["assignments"] += int(created)
+                account, created = self._account(church, person, RoleEnum.TEACHER)
+                counts["accounts"] += int(created)
+                servants.append((assignment, account))
 
-            abona_phone = f"01000000{spec['church_code']}00"
-            abona = self.db.query(Teacher).filter(
-                Teacher.phone == abona_phone,
-                Teacher.church_id == church.id,
-            ).first()
-            if abona is None:
-                abona = Teacher(
-                    teacher_name=f"أبونا كنيسة {church_index + 1}",
-                    phone=abona_phone,
-                    class_id=None,
-                    church_id=church.id,
-                    zone=spec["region"],
-                    address=spec["address"],
+            for boy_index, boy_name in enumerate(boy_names):
+                person, created = self._person(
+                    church,
+                    boy_name,
+                    _boy_phone(class_number, boy_index),
+                    gender=GenderEnum.MALE,
+                    phone_2=f"0115{class_number}{boy_index + 1:02d}0000",
+                    birth_date=date(
+                        today.year - (6 + class_number),
+                        1 + boy_index % 12,
+                        1 + (boy_index * 5) % 28,
+                    ),
                 )
-                self.db.add(abona)
-                self.db.flush()
-                counts["teachers"] += 1
-            abona_person = (
-                self.db.query(Person).filter(Person.phone == abona_phone).first()
+                counts["persons"] += int(created)
+                counts["boys"] += int(created)
+                assignment, created = self._assignment(
+                    church, person, boy_role, class_record
+                )
+                counts["assignments"] += int(created)
+                account, created = self._account(church, person, RoleEnum.USER)
+                counts["accounts"] += int(created)
+
+                servant_assignment, servant_account = servants[
+                    boy_index % len(servants)
+                ]
+                counts["groups"] += int(
+                    self._group(church, assignment, servant_assignment)
+                )
+                counts["attendance"] += self._attendance(
+                    church,
+                    class_record,
+                    assignment,
+                    servant_account,
+                    sessions,
+                    boy_index,
+                )
+                counts["follow_ups"] += self._follow_ups(
+                    church,
+                    class_record,
+                    assignment,
+                    servant_assignment,
+                    servant_account,
+                    today,
+                    boy_index,
+                    person,
+                )
+
+        commit(self.db, "demo seed")
+        return {
+            "ok": True,
+            "message": "تم إنشاء بيانات التجربة.",
+            "church": {"id": church.id, "name": church.name},
+            "password": DEMO_PASSWORD,
+            "sessions": [day.isoformat() for day in sessions],
+            "counts": counts,
+        }
+
+    # --------------------------------------------------------------- lookups
+    def _church(self) -> Church:
+        church = (
+            self.db.query(Church).filter(Church.is_active.is_(True)).order_by(Church.id).first()
+        )
+        if church is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="مفيش كنيسة متاحة في النظام.",
             )
-            if abona_person is None:
-                abona_person = Person(
-                    church_id=church.id,
-                    full_name=abona.teacher_name,
-                    phone=abona_phone,
-                    zone=spec["region"],
-                    address=spec["address"],
-                )
-                self.db.add(abona_person)
-                self.db.flush()
-                counts["persons"] += 1
-            abona_assignment = (
-                self.db.query(UserAssignment)
+        return church
+
+    def _role(self, name: str, description: str) -> Role:
+        role = self.db.query(Role).filter(Role.name == name).first()
+        if role is None:
+            role = Role(name=name, description=description)
+            self.db.add(role)
+            self.db.flush()
+        return role
+
+    def _class(
+        self, church: Church, name: str, year_start: int, counts: dict
+    ) -> SchoolClass:
+        class_record = (
+            self.db.query(SchoolClass)
+            .filter(SchoolClass.church_id == church.id, SchoolClass.name == name)
+            .first()
+        )
+        if class_record is None:
+            class_record = SchoolClass(
+                name=name,
+                academic_year=f"{year_start}/{year_start + 1}",
+                church_id=church.id,
+            )
+            self.db.add(class_record)
+            self.db.flush()
+            counts["classes"] += 1
+        return class_record
+
+    def _person(self, church: Church, full_name: str, phone: str, **fields) -> tuple[Person, bool]:
+        person = (
+            self.db.query(Person)
+            .filter(Person.phone == phone, Person.church_id == church.id)
+            .first()
+        )
+        if person is not None:
+            return person, False
+        person = Person(
+            church_id=church.id,
+            full_name=full_name,
+            phone=phone,
+            zone=church.region,
+            address=church.address,
+            latitude=30.1971163,
+            longitude=31.3534442,
+            **fields,
+        )
+        self.db.add(person)
+        self.db.flush()
+        return person, True
+
+    def _assignment(
+        self,
+        church: Church,
+        person: Person,
+        role: Role,
+        class_record: SchoolClass | None,
+    ) -> tuple[UserAssignment, bool]:
+        query = self.db.query(UserAssignment).filter(
+            UserAssignment.person_id == person.id,
+            UserAssignment.role_id == role.id,
+            UserAssignment.church_id == church.id,
+        )
+        if class_record is None:
+            query = query.filter(UserAssignment.class_id.is_(None))
+        else:
+            query = query.filter(UserAssignment.class_id == class_record.id)
+        assignment = query.first()
+        if assignment is not None:
+            if not assignment.is_active:
+                assignment.is_active = True
+            return assignment, False
+        assignment = UserAssignment(
+            church_id=church.id,
+            person_id=person.id,
+            role_id=role.id,
+            class_id=class_record.id if class_record is not None else None,
+            is_active=True,
+        )
+        self.db.add(assignment)
+        self.db.flush()
+        return assignment, True
+
+    def _account(
+        self, church: Church, person: Person, role: RoleEnum
+    ) -> tuple[User, bool]:
+        user = self.db.query(User).filter(User.person_id == person.id).first()
+        if user is None and person.phone:
+            user = self.db.query(User).filter(User.phone == person.phone).first()
+        if user is not None:
+            if user.person_id is None:
+                user.person_id = person.id
+            return user, False
+        user = User(
+            phone=person.phone,
+            password_hash=self.password_hash,
+            role=role,
+            church_id=church.id,
+            person_id=person.id,
+        )
+        self.db.add(user)
+        self.db.flush()
+        return user, True
+
+    def _group(
+        self,
+        church: Church,
+        boy_assignment: UserAssignment,
+        teacher_assignment: UserAssignment,
+    ) -> bool:
+        group = (
+            self.db.query(Group)
+            .filter(Group.boy_assignment_id == boy_assignment.id)
+            .first()
+        )
+        if group is not None:
+            if group.teacher_assignment_id != teacher_assignment.id:
+                group.teacher_assignment_id = teacher_assignment.id
+            return False
+        self.db.add(
+            Group(
+                church_id=church.id,
+                teacher_assignment_id=teacher_assignment.id,
+                boy_assignment_id=boy_assignment.id,
+            )
+        )
+        self.db.flush()
+        return True
+
+    def _attendance(
+        self,
+        church: Church,
+        class_record: SchoolClass,
+        assignment: UserAssignment,
+        recorder: User,
+        sessions: list[date],
+        boy_index: int,
+    ) -> int:
+        """Ticked Fridays are written as rows; an absence keeps no row."""
+        created = 0
+        absent = ABSENCE_PATTERN.get(boy_index, frozenset())
+        for session_index, session_day in enumerate(sessions):
+            if session_index in absent:
+                continue
+            exists = (
+                self.db.query(Attend)
                 .filter(
-                    UserAssignment.person_id == abona_person.id,
-                    UserAssignment.role_id == abona_role.id,
-                    UserAssignment.church_id == church.id,
-                    UserAssignment.class_id.is_(None),
+                    Attend.user_assignment_id == assignment.id,
+                    Attend.date == session_day,
                 )
                 .first()
             )
-            if abona_assignment is None:
-                abona_assignment = UserAssignment(
+            if exists is not None:
+                continue
+            self.db.add(
+                Attend(
                     church_id=church.id,
-                    person_id=abona_person.id,
-                    role_id=abona_role.id,
-                    class_id=None,
-                    is_active=True,
+                    class_id=class_record.id,
+                    user_assignment_id=assignment.id,
+                    date=session_day,
+                    present=True,
+                    liturgy=(boy_index + session_index) % 3 == 0,
+                    recorded_by=recorder.id,
                 )
-                self.db.add(abona_assignment)
-                self.db.flush()
-                counts["assignments"] += 1
-            elif not abona_assignment.is_active:
-                abona_assignment.is_active = True
-            abona_user = self.db.query(User).filter(User.phone == abona_phone).first()
-            if abona_user is None:
-                abona_user = User(
-                    phone=abona_phone,
-                    password_hash=password_hash,
-                    role=RoleEnum.ABONA,
+            )
+            created += 1
+        self.db.flush()
+        return created
+
+    def _follow_ups(
+        self,
+        church: Church,
+        class_record: SchoolClass,
+        boy_assignment: UserAssignment,
+        teacher_assignment: UserAssignment,
+        recorder: User,
+        today: date,
+        boy_index: int,
+        person: Person,
+    ) -> int:
+        """One or two contacts, this week - enough to show done and still-to-do."""
+        total = 2 if boy_index == 4 else 1
+        created = 0
+        last_visit: date | None = None
+        for step in range(total):
+            action_date = today - timedelta(days=1 + (boy_index * 2 + step) % 5)
+            exists = (
+                self.db.query(FollowUp)
+                .filter(
+                    FollowUp.boy_assignment_id == boy_assignment.id,
+                    FollowUp.action_date == action_date,
+                )
+                .first()
+            )
+            outcome, note = FOLLOW_PLAN[(boy_index + step) % len(FOLLOW_PLAN)]
+            if outcome is FollowEnum.VISIT:
+                last_visit = max(last_visit or action_date, action_date)
+            if exists is not None:
+                continue
+            self.db.add(
+                FollowUp(
                     church_id=church.id,
-                    teacher_id=abona.id,
-                    person_id=abona_person.id,
+                    class_id=class_record.id,
+                    teacher_assignment_id=teacher_assignment.id,
+                    boy_assignment_id=boy_assignment.id,
+                    action_date=action_date,
+                    status=outcome,
+                    note=note,
+                    recorded_by=recorder.id,
                 )
-                self.db.add(abona_user)
-                self.db.flush()
-                counts["users"] += 1
-            elif abona_user.person_id is None:
-                abona_user.person_id = abona_person.id
-
-            class_specs = [
-                ("أولي ابتدائي", today.year if today.month >= 9 else today.year - 1),
-                ("تانية ابتدائي", today.year if today.month >= 9 else today.year - 1),
-            ]
-            for class_index, (class_name, year_start) in enumerate(class_specs):
-                class_record = (
-                    self.db.query(SchoolClass)
-                    .filter(
-                        SchoolClass.church_id == church.id,
-                        SchoolClass.name == class_name,
-                    )
-                    .first()
-                )
-                if class_record is None:
-                    class_record = SchoolClass(
-                        name=class_name,
-                        academic_year=f"{year_start}/{year_start + 1}",
-                        church_id=church.id,
-                    )
-                    self.db.add(class_record)
-                    self.db.flush()
-                    counts["classes"] += 1
-
-                teachers = []
-                teacher_users = []
-                teacher_assignments: dict[int, int] = {}
-                for servant_index in range(2):
-                    teacher_phone = (
-                        f"0109{church_index + 1}{class_index + 1}"
-                        f"{servant_index + 1}0000"
-                    )
-                    teacher = (
-                        self.db.query(Teacher)
-                        .filter(
-                            Teacher.phone == teacher_phone,
-                            Teacher.church_id == church.id,
-                        )
-                        .first()
-                    )
-                    if teacher is None:
-                        teacher = Teacher(
-                            teacher_name=(
-                                f"{'مينا' if servant_index == 0 else 'بيشوي'} "
-                                f"{'فوزي' if church_index == 0 else 'عادل'} "
-                                f"{servant_index + 1}"
-                            ),
-                            phone=teacher_phone,
-                            class_id=class_record.id,
-                            church_id=church.id,
-                            zone=spec["region"],
-                            address=spec["address"],
-                            latitude=spec["coords"][0] + 0.0002 * (servant_index + 1),
-                            longitude=spec["coords"][1] + 0.0002 * (servant_index + 1),
-                        )
-                        self.db.add(teacher)
-                        self.db.flush()
-                        counts["teachers"] += 1
-
-                    teacher_person = (
-                        self.db.query(Person)
-                        .filter(
-                            Person.phone == teacher_phone,
-                            Person.church_id == church.id,
-                        )
-                        .first()
-                    )
-                    if teacher_person is None:
-                        teacher_person = Person(
-                            church_id=church.id,
-                            full_name=teacher.teacher_name,
-                            phone=teacher_phone,
-                            zone=teacher.zone,
-                            address=teacher.address,
-                            latitude=teacher.latitude,
-                            longitude=teacher.longitude,
-                        )
-                        self.db.add(teacher_person)
-                        self.db.flush()
-                        counts["persons"] += 1
-
-                    teacher_assignment = (
-                        self.db.query(UserAssignment)
-                        .filter(
-                            UserAssignment.person_id == teacher_person.id,
-                            UserAssignment.role_id == teacher_role.id,
-                            UserAssignment.church_id == church.id,
-                            UserAssignment.class_id == class_record.id,
-                        )
-                        .first()
-                    )
-                    if teacher_assignment is None:
-                        teacher_assignment = UserAssignment(
-                            church_id=church.id,
-                            person_id=teacher_person.id,
-                            role_id=teacher_role.id,
-                            class_id=class_record.id,
-                            is_active=True,
-                        )
-                        self.db.add(teacher_assignment)
-                        self.db.flush()
-                        counts["assignments"] += 1
-                    teacher_assignments[teacher.id] = teacher_assignment.id
-
-                    teacher_user = (
-                        self.db.query(User).filter(User.phone == teacher_phone).first()
-                    )
-                    if teacher_user is None:
-                        teacher_user = User(
-                            phone=teacher_phone,
-                            password_hash=password_hash,
-                            role=RoleEnum.TEACHER,
-                            church_id=church.id,
-                            teacher_id=teacher.id,
-                            person_id=teacher_person.id,
-                        )
-                        self.db.add(teacher_user)
-                        self.db.flush()
-                        counts["users"] += 1
-                    elif teacher_user.person_id is None:
-                        teacher_user.person_id = teacher_person.id
-                    teachers.append(teacher)
-                    teacher_users.append(teacher_user)
-
-                demo_boys = []
-                boy_assignments: dict[int, int] = {}
-                for boy_index, boy_name in enumerate(BOY_NAMES[class_name]):
-                    group_index = boy_index // 10
-                    boy = (
-                        self.db.query(Boy)
-                        .filter(
-                            Boy.boy_name == boy_name,
-                            Boy.church_id == church.id,
-                            Boy.class_id == class_record.id,
-                        )
-                        .first()
-                    )
-                    if boy is None:
-                        boy = Boy(
-                            boy_name=boy_name,
-                            gender=GenderEnum.MALE,
-                            birth_date=date(2019 - class_index, 4, 1 + boy_index % 28),
-                            phone=f"011{church_index + 1}{class_index + 1}{boy_index + 1:06d}",
-                            phone_2=f"012{church_index + 1}{class_index + 1}{boy_index + 1:06d}",
-                            zone=spec["region"],
-                            address=f"شارع التسعين، القاهرة الجديدة، عمارة {boy_index + 1}",
-                            latitude=spec["coords"][0] + 0.00012 * ((boy_index % 5) - 2),
-                            longitude=spec["coords"][1] + 0.00012 * ((boy_index // 5) - 1.5),
-                            class_id=class_record.id,
-                            church_id=church.id,
-                            issue_flag=boy_index == 2,
-                        )
-                        self.db.add(boy)
-                        self.db.flush()
-                        counts["boys"] += 1
-                    demo_boys.append(boy)
-
-                    person = (
-                        self.db.query(Person)
-                        .filter(
-                            Person.phone == boy.phone,
-                            Person.church_id == church.id,
-                        )
-                        .first()
-                    )
-                    if person is None:
-                        person = Person(
-                            church_id=church.id,
-                            full_name=boy.boy_name,
-                            gender=boy.gender,
-                            birth_date=boy.birth_date,
-                            phone=boy.phone,
-                            phone_2=boy.phone_2,
-                            zone=boy.zone,
-                            address=boy.address,
-                            latitude=boy.latitude,
-                            longitude=boy.longitude,
-                            issue_flag=boy.issue_flag,
-                        )
-                        self.db.add(person)
-                        self.db.flush()
-                        counts["persons"] += 1
-
-                    assignment = (
-                        self.db.query(UserAssignment)
-                        .filter(
-                            UserAssignment.person_id == person.id,
-                            UserAssignment.role_id == boy_role.id,
-                            UserAssignment.church_id == church.id,
-                            UserAssignment.class_id == class_record.id,
-                        )
-                        .first()
-                    )
-                    if assignment is None:
-                        assignment = UserAssignment(
-                            church_id=church.id,
-                            person_id=person.id,
-                            role_id=boy_role.id,
-                            class_id=class_record.id,
-                            is_active=True,
-                        )
-                        self.db.add(assignment)
-                        self.db.flush()
-                        counts["assignments"] += 1
-                    boy_assignments[boy.id] = assignment.id
-
-                    teacher_assignment_id = teacher_assignments.get(
-                        teachers[group_index].id
-                    )
-                    groups = (
-                        self.db.query(Group)
-                        .filter(Group.boy_assignment_id == assignment.id)
-                        .all()
-                    )
-                    if (
-                        teacher_assignment_id is None
-                        or len(groups) != 1
-                        or groups[0].teacher_assignment_id != teacher_assignment_id
-                    ):
-                        self.db.query(Group).filter(
-                            Group.boy_assignment_id == assignment.id
-                        ).delete(synchronize_session=False)
-                        self.db.add(Group(
-                            church_id=church.id,
-                            teacher_assignment_id=teacher_assignment_id,
-                            boy_assignment_id=assignment.id,
-                            teacher_id=teachers[group_index].id,
-                            boy_id=boy.id,
-                        ))
-                        counts["groups"] += 1
-
-                    boy_phone = boy.phone
-                    boy_user = self.db.query(User).filter(User.phone == boy_phone).first()
-                    if boy_user is None:
-                        self.db.add(User(
-                            phone=boy_phone,
-                            password_hash=password_hash,
-                            role=RoleEnum.USER,
-                            church_id=church.id,
-                            boy_id=boy.id,
-                            person_id=person.id,
-                        ))
-                        counts["users"] += 1
-                    elif boy_user.person_id is None:
-                        boy_user.person_id = person.id
-
-                    for day_offset in (0, -7, -14):
-                        action_date = today + timedelta(days=day_offset)
-                        attend = (
-                            self.db.query(Attend)
-                            .filter(
-                                Attend.user_assignment_id == assignment.id,
-                                Attend.date == action_date,
-                            )
-                            .first()
-                        )
-                        if attend is None:
-                            self.db.add(Attend(
-                                church_id=church.id,
-                                class_id=class_record.id,
-                                user_assignment_id=assignment.id,
-                                date=action_date,
-                                present=boy_index != 2,
-                                liturgy=boy_index == 0,
-                                recorded_by=teacher_users[group_index].id,
-                            ))
-                            counts["attendance"] += 1
-
-                    followup_date = today - timedelta(days=7 - boy_index)
-                    boy_assignment_id = boy_assignments.get(boy.id)
-                    visitor_assignment_id = teacher_assignments.get(
-                        teachers[group_index].id
-                    )
-                    if boy_assignment_id and visitor_assignment_id:
-                        followup = (
-                            self.db.query(FollowUp)
-                            .filter(
-                                FollowUp.boy_assignment_id == boy_assignment_id,
-                                FollowUp.action_date == followup_date,
-                            )
-                            .first()
-                        )
-                        if followup is None:
-                            self.db.add(FollowUp(
-                                church_id=church.id,
-                                class_id=class_record.id,
-                                teacher_assignment_id=visitor_assignment_id,
-                                boy_assignment_id=boy_assignment_id,
-                                action_date=followup_date,
-                                status=(
-                                    FollowEnum.VISIT
-                                    if boy_index != 1
-                                    else FollowEnum.CALL
-                                ),
-                                note="افتقاد تجريبي",
-                                recorded_by=teacher_users[group_index].id,
-                            ))
-                            counts["followups"] += 1
-
-                trip = (
-                    self.db.query(Trip)
-                    .filter(Trip.name == f"رحلة فصل {class_name}", Trip.church_id == church.id)
-                    .first()
-                )
-                if trip is None:
-                    trip = Trip(
-                        name=f"رحلة فصل {class_name}",
-                        cost=300,
-                        class_id=class_record.id,
-                        church_id=church.id,
-                        created_at=today,
-                        status="active",
-                        recorded_by=teacher_users[0].id,
-                    )
-                    self.db.add(trip)
-                    self.db.flush()
-                    counts["trips"] += 1
-
-                boys = demo_boys
-                for boy_index, boy in enumerate(boys):
-                    group_index = boy_index // 10
-                    existing_subscription = (
-                        self.db.query(Subscription)
-                        .filter(
-                            Subscription.trip_id == trip.id,
-                            Subscription.boy_id == boy.id,
-                            Subscription.type == SubscriptionTypeEnum.CHARGE,
-                        )
-                        .first()
-                    )
-                    if existing_subscription is None:
-                        self.db.add(Subscription(
-                            church_id=church.id,
-                            boy_id=boy.id,
-                            trip_id=trip.id,
-                            type=SubscriptionTypeEnum.CHARGE,
-                            value=100,
-                            date=today,
-                            created_by=teacher_users[group_index].id,
-                            note="دفعة تجريبية",
-                        ))
-                        counts["subscriptions"] += 1
-                    existing_trip_attendance = (
-                        self.db.query(TripAttendance)
-                        .filter(
-                            TripAttendance.trip_id == trip.id,
-                            TripAttendance.boy_id == boy.id,
-                        )
-                        .first()
-                    )
-                    if existing_trip_attendance is None:
-                        self.db.add(TripAttendance(
-                            church_id=church.id,
-                            trip_id=trip.id,
-                            boy_id=boy.id,
-                            teacher_id=teachers[group_index].id,
-                            attend_flag=True,
-                        ))
-                        counts["trip_attendance"] += 1
-
-                task = (
-                    self.db.query(Task)
-                    .filter(Task.task_name == f"حفظ أناشيد {class_name}", Task.church_id == church.id)
-                    .first()
-                )
-                if task is None:
-                    task = Task(
-                        task_name=f"حفظ أناشيد {class_name}",
-                        value=25,
-                        class_id=class_record.id,
-                        church_id=church.id,
-                        created_at=today,
-                        status="active",
-                    )
-                    self.db.add(task)
-                    self.db.flush()
-                    counts["tasks"] += 1
-
-                for boy_index, boy in enumerate(boys):
-                    boy_assignment_id = boy_assignments.get(boy.id)
-                    if boy_assignment_id is None:
-                        continue
-                    task_value = (
-                        self.db.query(TaskValue)
-                        .filter(
-                            TaskValue.task_id == task.id,
-                            TaskValue.boy_assignment_id == boy_assignment_id,
-                        )
-                        .first()
-                    )
-                    if task_value is None:
-                        self.db.add(TaskValue(
-                            church_id=church.id,
-                            class_id=class_record.id,
-                            task_id=task.id,
-                            boy_assignment_id=boy_assignment_id,
-                            action_date=today,
-                            received=True,
-                            created_by=teachers[boy_index // 10].id,
-                        ))
-                        counts["task_values"] += 1
-
-        self.db.commit()
-        return {"ok": True, "message": "تم إنشاء بيانات التجربة لكل الكنائس.", "counts": counts}
+            )
+            created += 1
+        if last_visit is not None and (
+            person.last_visit_date is None or person.last_visit_date < last_visit
+        ):
+            person.last_visit_date = last_visit
+        self.db.flush()
+        return created

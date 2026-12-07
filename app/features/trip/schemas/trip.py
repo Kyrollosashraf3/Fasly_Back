@@ -107,7 +107,7 @@ class TripResponse(ORMResponse):
     id: int
     name: str
     cost: int
-    class_id: int
+    class_id: int | None = None
     class_ids: list[int] = Field(default_factory=list)
     target_type: str | None = None
     created_at: date

@@ -51,28 +51,22 @@ class SubscriptionService(BaseService):
         """اشتراكات الأشخاص المحددين عن طريق assignment."""
         q = scope_church(
             self.db.query(Subscription), Subscription, self.user
-        ).outerjoin(Boy, Subscription.boy_id == Boy.id).outerjoin(
+        ).join(
             UserAssignment, Subscription.boy_assignment_id == UserAssignment.id
         )
         # A boy login only ever reads his own payments, even inside his class.
         if self.user.role == RoleEnum.USER:
             person_id = person_id_for_user(self.db, self.user)
-            return q.filter(
-                (Subscription.boy_id == self.user.boy_id)
-                | (UserAssignment.person_id == person_id)
-            )
+            return q.filter(UserAssignment.person_id == person_id)
         mine = my_class_ids(self.db, self.user)
         if mine is not None:
-            q = q.filter(
-                (Boy.class_id.in_(mine)) | (UserAssignment.class_id.in_(mine))
-            )
+            q = q.filter(UserAssignment.class_id.in_(mine or [-1]))
         return q
 
     @staticmethod
     def _with_names(query: Query) -> Query:
         """Eager-load everything the response names (boy, trip, recorder)."""
         return query.options(
-            joinedload(Subscription.boy),
             joinedload(Subscription.boy_assignment).joinedload(
                 UserAssignment.person
             ),
@@ -80,8 +74,7 @@ class SubscriptionService(BaseService):
                 UserAssignment.person
             ),
             joinedload(Subscription.trip),
-            joinedload(Subscription.creator).joinedload(User.teacher),
-            joinedload(Subscription.creator).joinedload(User.boy),
+            joinedload(Subscription.creator),
         )
 
     def list(self) -> list[Subscription]:
@@ -192,7 +185,6 @@ class SubscriptionService(BaseService):
 
         sub = Subscription(
             church_id=assignment.church_id,
-            boy_id=data.boy_id,
             boy_assignment_id=assignment.id,
             teacher_assignment_id=self._actor_assignment(trip, assignment.class_id),
             trip_id=data.trip_id,
@@ -264,86 +256,25 @@ class SubscriptionService(BaseService):
     def _subject_assignment(
         self, data: SubscriptionCreate, trip: Trip
     ) -> UserAssignment:
-        supplied = sum(
-            value is not None
+        supplied = [
+            value
             for value in (data.boy_assignment_id, data.boy_id, data.teacher_id)
-        )
-        if supplied != 1:
+            if value is not None
+        ]
+        if len(supplied) != 1:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Send exactly one of boy_assignment_id, boy_id, or teacher_id.",
             )
 
+        # كل المعرّفات في الـ wire هي assignment ids (حتى boy_id القديم).
+        assignment = self.db.get(UserAssignment, int(supplied[0]))
+        if assignment is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Assignment الشخص غير موجود.",
+            )
         target_type = trip.target_type or "boy"
-        if data.boy_assignment_id is not None:
-            assignment = self.db.get(UserAssignment, data.boy_assignment_id)
-            if assignment is None:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Assignment الشخص غير موجود.",
-                )
-        elif target_type == "teacher":
-            if data.teacher_id is None:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="يجب إرسال teacher_id لرحلة الخدام.",
-                )
-            teacher = self.db.get(Teacher, data.teacher_id)
-            if teacher is None:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="الخادم غير موجود.",
-                )
-            ensure_my_church(self.db, self.user, teacher.church_id)
-            ids = assignment_ids_for_teachers(
-                self.db, [teacher.id], role_name="TEACHER"
-            )
-            assignment = next(
-                (
-                    self.db.get(UserAssignment, value)
-                    for value in ids
-                    if self.db.get(UserAssignment, value) is not None
-                    and self.db.get(UserAssignment, value).class_id
-                    in self._trip_class_ids(trip)
-                ),
-                None,
-            )
-            if assignment is None:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="الخادم ليس لديه assignment في فصل الرحلة.",
-                )
-        else:
-            if data.boy_id is None:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="يجب إرسال boy_id لرحلة الأولاد.",
-                )
-            boy = self.db.get(Boy, data.boy_id)
-            if boy is None:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="الولد غير موجود.",
-                )
-            ensure_boy_access(self.db, self.user, boy)
-            ids = assignment_ids_for_boys(
-                self.db, [boy.id], role_name="BOY"
-            )
-            assignment = next(
-                (
-                    self.db.get(UserAssignment, value)
-                    for value in ids
-                    if self.db.get(UserAssignment, value) is not None
-                    and self.db.get(UserAssignment, value).class_id
-                    in self._trip_class_ids(trip)
-                ),
-                None,
-            )
-            if assignment is None:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="الولد ليس لديه assignment في فصل الرحلة.",
-                )
 
         role = self.db.get(Role, assignment.role_id) if assignment.role_id else None
         expected_role = "TEACHER" if target_type == "teacher" else "BOY"
@@ -396,13 +327,11 @@ class SubscriptionService(BaseService):
         )
         return [row[0] for row in assignments] or [trip.class_id]
 
-    def _actor_assignment(self, trip: Trip, class_id: int) -> int:
+    def _actor_assignment(self, trip: Trip, class_id: int) -> int | None:
+        """assignment اللي سجّل الحركة — ممكن يكون None لحسابات المكتب."""
         person_id = person_id_for_user(self.db, self.user)
         if person_id is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="حسابك غير مرتبط بشخص ولا يوجد assignment للتسجيل.",
-            )
+            return None
         candidates = (
             self.db.query(UserAssignment)
             .filter(
@@ -423,12 +352,7 @@ class SubscriptionService(BaseService):
                 row.id,
             )
         )
-        if not candidates:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="لا يوجد لك assignment مناسب لتسجيل الاشتراك.",
-            )
-        return candidates[0].id
+        return candidates[0].id if candidates else None
 
     def _assignment_summary(
         self, trip: Trip, assignment: UserAssignment
@@ -467,6 +391,31 @@ class SubscriptionService(BaseService):
         )
 
     # ------------------------------------------------------------- report
+    def _trip_boy_assignments(
+        self, target_classes: list[int], target_type: str = "boy"
+    ) -> list[UserAssignment]:
+        """assignments المشاركين النشطين في فصول الرحلة (أولاد أو خدام)."""
+        return (
+            self.db.query(UserAssignment)
+            .join(Role, Role.id == UserAssignment.role_id)
+            .options(joinedload(UserAssignment.person))
+            .filter(
+                Role.name == ("TEACHER" if target_type == "teacher" else "BOY"),
+                UserAssignment.class_id.in_(target_classes or [-1]),
+                UserAssignment.is_active.isnot(False),
+            )
+            .order_by(UserAssignment.id)
+            .all()
+        )
+
+    def _paid_totals(self, trip_id: int) -> dict[int, int]:
+        """صافي المدفوع لكل assignment (مصروف ناقص استرداد)."""
+        totals: dict[int, int] = {}
+        for row in self.db.query(Subscription).filter(Subscription.trip_id == trip_id):
+            delta = row.value if row.type == SubscriptionTypeEnum.CHARGE else -row.value
+            totals[row.boy_assignment_id] = totals.get(row.boy_assignment_id, 0) + delta
+        return totals
+
     def get_boy_totals(self, trip_id: int) -> list[BoyTripTotal]:
         """مجموع ما دفعه كل ولد في رحلة (مصروف ناقص استرداد)."""
         trip = self.db.get(Trip, trip_id)
@@ -485,39 +434,25 @@ class SubscriptionService(BaseService):
                 detail="يمكنك عرض totals فقط لرحلة فصلك.",
             )
 
-        subs = (
-            self.db.query(Subscription)
-            .filter(Subscription.trip_id == trip_id)
-            .all()
+        totals = self._paid_totals(trip_id)
+        boys_in_class = self._trip_boy_assignments(
+            target_classes, trip.target_type or "boy"
         )
-        boys_in_class = (
-            self.db.query(Boy)
-            .filter(Boy.class_id.in_(target_classes))
-            .order_by(Boy.boy_name)
-            .all()
-        )
-
-        totals: dict[int, int] = {b.id: 0 for b in boys_in_class}
-        for s in subs:
-            if s.type == SubscriptionTypeEnum.CHARGE:
-                totals[s.boy_id] = totals.get(s.boy_id, 0) + s.value
-            else:
-                totals[s.boy_id] = totals.get(s.boy_id, 0) - s.value
 
         # رجّع فقط الأولاد اللي دفعوا فعلياً (مجموع أكبر من صفر)
         return [
             BoyTripTotal(
-                boy_id=b.id,
-                boy_name=b.boy_name,
-                total_paid=totals.get(b.id, 0),
+                boy_id=a.id,
+                boy_name=a.person.full_name if a.person is not None else "",
+                total_paid=totals.get(a.id, 0),
             )
-            for b in boys_in_class
-            if totals.get(b.id, 0) > 0
+            for a in boys_in_class
+            if totals.get(a.id, 0) > 0
         ]
 
     # ------------------------------------------------------------- summary (report)
     def _boy_subs_summary(
-        self, trip: Trip, boy: Boy, subs: list[Subscription]
+        self, trip: Trip, boy: UserAssignment, subs: list[Subscription]
     ) -> BoyTripSummary:
         total_charged = 0
         total_recovered = 0
@@ -533,7 +468,7 @@ class SubscriptionService(BaseService):
         remaining = trip.cost - total_paid
         return BoyTripSummary(
             boy_id=boy.id,
-            boy_name=boy.boy_name,
+            boy_name=boy.person.full_name if boy.person is not None else "",
             trip_id=trip.id,
             trip_name=trip.name,
             trip_cost=trip.cost,
@@ -567,17 +502,14 @@ class SubscriptionService(BaseService):
             .filter(Subscription.trip_id == trip_id)
             .all()
         )
-        boys_in_class = (
-            self.db.query(Boy)
-            .filter(Boy.class_id.in_(target_classes))
-            .order_by(Boy.boy_name)
-            .all()
+        boys_in_class = self._trip_boy_assignments(
+            target_classes, trip.target_type or "boy"
         )
 
-        # group subs by boy
+        # group subs by assignment
         subs_by_boy: dict[int, list[Subscription]] = {}
         for s in subs:
-            subs_by_boy.setdefault(s.boy_id, []).append(s)
+            subs_by_boy.setdefault(s.boy_assignment_id, []).append(s)
 
         return [
             self._boy_subs_summary(trip, b, subs_by_boy.get(b.id, []))
@@ -592,7 +524,7 @@ class SubscriptionService(BaseService):
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="الرحلة غير موجودة.",
             )
-        boy = self.db.get(Boy, boy_id)
+        boy = self.db.get(UserAssignment, boy_id)
         if boy is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -609,11 +541,12 @@ class SubscriptionService(BaseService):
             )
 
         # USER: يرى ملخصه هو فقط
-        if self.user.role == RoleEnum.USER and boy.id != self.user.boy_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="لا يمكنك عرض ملخص إلا لنفسك.",
-            )
+        if self.user.role == RoleEnum.USER:
+            if boy.person_id != person_id_for_user(self.db, self.user):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="لا يمكنك عرض ملخص إلا لنفسك.",
+                )
         elif self.user.role in (
             RoleEnum.TEACHER,
             RoleEnum.ADMIN,
@@ -628,7 +561,10 @@ class SubscriptionService(BaseService):
 
         subs = (
             self.db.query(Subscription)
-            .filter(Subscription.trip_id == trip_id, Subscription.boy_id == boy_id)
+            .filter(
+                Subscription.trip_id == trip_id,
+                Subscription.boy_assignment_id == boy_id,
+            )
             .all()
         )
         return self._boy_subs_summary(trip, boy, subs)

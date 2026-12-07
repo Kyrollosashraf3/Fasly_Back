@@ -65,8 +65,7 @@ class TripAttendanceService(BaseService):
         mine = my_class_ids(self.db, self.user)
         if mine is not None:
             q = q.filter(
-                Trip.class_id.in_(mine or [-1])
-                | TripAssignment.class_id.in_(mine or [-1])
+                Trip.assignments.any(TripAssignment.class_id.in_(mine or [-1]))
             )
         return q.distinct()
 

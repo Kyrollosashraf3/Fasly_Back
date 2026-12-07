@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import date
 
 from fastapi import HTTPException, status
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Query
 
 from app.core.data.base import BaseService
@@ -69,6 +69,18 @@ class TripService(BaseService):
             )
         return target_type
 
+    def _all_class_ids(self) -> list[int]:
+        """كل فصول الكنيسة المتاحة للحساب — رحلة خدام بتخص الكنيسة كلها."""
+        allowed = my_class_ids(self.db, self.user)
+        if allowed is not None:
+            return list(allowed)
+        return [
+            row[0]
+            for row in scope_church(
+                self.db.query(SchoolClass.id), SchoolClass, self.user
+            ).order_by(SchoolClass.id)
+        ]
+
     def _ensure_class(self, class_id: int) -> None:
         """404 لو الفصل غير موجود، 403 لو خارج نطاقك."""
         if self.db.get(SchoolClass, class_id) is None:
@@ -81,27 +93,18 @@ class TripService(BaseService):
     # --------------------------------------------------------------- reads
     def query(self) -> Query:
         targets = self._visible_targets()
-        query = scope_church(
-            self.db.query(Trip).outerjoin(
-                TripAssignment, TripAssignment.trip_id == Trip.id
-            ),
-            Trip,
-            self.user,
-        ).filter(
-            or_(
-                Trip.target_type.in_(targets),
-                TripAssignment.target_type.in_(targets),
-            )
+        # كل الفصول والأنواع بتاعة الرحلة في trip_assigns، مش على صف الرحلة
+        query = scope_church(self.db.query(Trip), Trip, self.user).filter(
+            Trip.assignments.any(TripAssignment.target_type.in_(targets))
         )
         class_ids = my_class_ids(self.db, self.user)
         if class_ids is not None:
             query = query.filter(
-                or_(
-                    Trip.class_id.in_(class_ids or [-1]),
-                    TripAssignment.class_id.in_(class_ids or [-1]),
+                Trip.assignments.any(
+                    TripAssignment.class_id.in_(class_ids or [-1])
                 )
             )
-        return query.distinct()
+        return query
 
     def list(
         self,
@@ -120,15 +123,12 @@ class TripService(BaseService):
             if target_type == "teacher":
                 ensure_manager(self.user)
             query = query.filter(
-                or_(
-                    Trip.target_type == target_type,
-                    TripAssignment.target_type == target_type,
-                )
+                Trip.assignments.any(TripAssignment.target_type == target_type)
             )
         if class_id is not None:
             self._ensure_class(class_id)
             query = query.filter(
-                (Trip.class_id == class_id) | (TripAssignment.class_id == class_id)
+                Trip.assignments.any(TripAssignment.class_id == class_id)
             )
         if status in ("active", "inactive"):
             query = query.filter(Trip.status == status)
@@ -155,6 +155,9 @@ class TripService(BaseService):
         requested_classes = list(dict.fromkeys(data.class_ids or []))
         if data.class_id is not None and data.class_id not in requested_classes:
             requested_classes.insert(0, data.class_id)
+        if not requested_classes and target_type == "teacher":
+            # رحلة الخدام لكل فصول الكنيسة — مفيش فصل محدد
+            requested_classes = self._all_class_ids()
 
         if self._is_class_bound():
             # الخادم أو أمين الفصل: تُفرض الرحلة على فصله فقط
@@ -180,20 +183,23 @@ class TripService(BaseService):
         created_at = data.created_at or date.today()
         self._ensure_no_duplicate(name, created_at, effective_class_id, target_type)
 
+        church_id = target_church_id(
+            self.db, self.user, class_id=effective_class_id
+        )
         trip = Trip(
             name=name,
             cost=data.cost,
-            church_id=target_church_id(
-                self.db, self.user, class_id=effective_class_id
-            ),
-            class_id=effective_class_id,
+            church_id=church_id,
             created_at=created_at,
             status=data.status or "active",
-            target_type=target_type,
             recorded_by=self.user_id,
         )
         trip.assignments = [
-            TripAssignment(class_id=class_id, target_type=target_type)
+            TripAssignment(
+                church_id=church_id,
+                class_id=class_id,
+                target_type=target_type,
+            )
             for class_id in target_class_ids
         ]
         self.db.add(trip)
@@ -205,12 +211,13 @@ class TripService(BaseService):
 
         new_name = data.name.strip() if data.name is not None else trip.name
         new_date = data.created_at if data.created_at is not None else trip.created_at
-        new_class_id = data.class_id if data.class_id is not None else trip.class_id
+        current_target_type = trip.target_type or "boy"
+        current_class_ids = trip.class_ids or []
         new_target_type = self._check_target(
-            data.target_type or trip.target_type or "boy"
+            data.target_type or current_target_type
         )
 
-        if new_target_type != (trip.target_type or "boy"):
+        if new_target_type != current_target_type:
             ensure_manager(self.user)
             has_subs = (
                 self.db.query(Subscription.id)
@@ -230,9 +237,9 @@ class TripService(BaseService):
             list(dict.fromkeys(data.class_ids))
             if data.class_ids is not None
             else (
-                [new_class_id]
+                [data.class_id]
                 if data.class_id is not None
-                else (trip.class_ids or [trip.class_id])
+                else (current_class_ids or [])
             )
         )
         if not target_class_ids:
@@ -243,21 +250,25 @@ class TripService(BaseService):
 
         if self._is_class_bound():
             # لا يسمح بنقل رحلة لفصل آخر
-            if data.class_id is not None and data.class_id != trip.class_id:
+            if data.class_id is not None and data.class_id not in current_class_ids:
                 deny("غير مسموح لك بنقل رحلة لفصل آخر.")
         for class_id in target_class_ids:
             self._ensure_class(class_id)
         if data.class_id is not None:
             self._ensure_class(data.class_id)
 
-        if (new_name, new_date, new_class_id, new_target_type) != (
+        if (new_name, new_date, target_class_ids, new_target_type) != (
             trip.name,
             trip.created_at,
-            trip.class_id,
-            trip.target_type or "boy",
+            current_class_ids,
+            current_target_type,
         ):
             self._ensure_no_duplicate(
-                new_name, new_date, new_class_id, new_target_type, exclude_id=trip_id
+                new_name,
+                new_date,
+                target_class_ids[0],
+                new_target_type,
+                exclude_id=trip_id,
             )
 
         apply_update(
@@ -266,13 +277,8 @@ class TripService(BaseService):
             skip=("class_ids", "class_id", "created_at", "target_type"),
             strip=("name",),
         )
-        trip.class_id = new_class_id
         trip.created_at = new_date
-        trip.target_type = new_target_type
-        trip.assignments = [
-            TripAssignment(class_id=class_id, target_type=new_target_type)
-            for class_id in target_class_ids
-        ]
+        self._sync_assignments(trip, target_class_ids, new_target_type)
         commit(self.db, f"Trip update id={trip_id}")
         return trip
 
@@ -280,6 +286,35 @@ class TripService(BaseService):
         trip = self.get(trip_id)  # مقسّم على الفصول + النوع تلقائيًا
         self.db.delete(trip)
         commit(self.db, f"Trip delete id={trip_id}")
+
+    def _sync_assignments(
+        self, trip: Trip, class_ids: list[int], target_type: str
+    ) -> None:
+        """تحديث تعيينات الرحلة في مكانها.
+
+        الاستبدال المباشر (delete ثم insert) بيرتطم بقيد التفرد
+        ``uq_trip_assigns_trip_class_target`` لأن الحذف بيتنفّذ بعد الإضافة،
+        فبنعدّل الموجود ونضيف الناقص ونحذف الزايد.
+        """
+        wanted = set(class_ids)
+        existing = {(a.class_id, a.target_type): a for a in trip.assignments}
+        for key, assignment in existing.items():
+            if key[0] not in wanted or key[1] != target_type:
+                self.db.delete(assignment)
+        self.db.flush()
+        for class_id in class_ids:
+            if (class_id, target_type) in existing:
+                continue
+            self.db.add(
+                TripAssignment(
+                    trip_id=trip.id,
+                    church_id=trip.church_id,
+                    class_id=class_id,
+                    target_type=target_type,
+                )
+            )
+        self.db.flush()
+        self.db.refresh(trip)
 
     def _ensure_no_duplicate(
         self,
@@ -293,8 +328,12 @@ class TripService(BaseService):
         query = self.db.query(Trip).filter(
             Trip.name == name,
             Trip.created_at == created_at,
-            Trip.class_id == class_id,
-            Trip.target_type == target_type,
+            Trip.assignments.any(
+                and_(
+                    TripAssignment.class_id == class_id,
+                    TripAssignment.target_type == target_type,
+                )
+            ),
         )
         if exclude_id is not None:
             query = query.filter(Trip.id != exclude_id)

@@ -4,11 +4,15 @@ The router is deliberately thin: the service answers every scope and role
 question, and the schemas decide what leaves the server.
 """
 
-from fastapi import APIRouter, Depends, Response, status
+import json
+
+from fastapi import APIRouter, Depends, File, Query, Response, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.core.auth.deps import get_current_user
 from app.db.database import get_db
+from app.features.person.import_service import PersonImportService
+from app.features.sheet.routes import xlsx_response
 from app.features.person.schemas.person import (
     PersonCreate,
     PersonDirectoryEntry,
@@ -48,6 +52,41 @@ def person_directory(
     Declared before ``/{person_id}`` so the literal path wins.
     """
     return PersonService(db, current_user).directory()
+
+
+@router.get("/import/template")
+def person_import_template(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """The «الشعب» workbook: the columns, two examples and the class list."""
+    return xlsx_response(PersonImportService(db, current_user).template(), "people.xlsx")
+
+
+@router.post("/import")
+def person_import(
+    file: UploadFile = File(...),
+    dry_run: bool = Query(default=True),
+    default_role: str | None = Query(default=None),
+    default_class_id: int | None = Query(default=None),
+    decisions: str | None = Query(default=None, description="JSON: row -> person id or 'new'"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Preview (default) or apply a people sheet; nothing is written on preview."""
+    parsed: dict = {}
+    if decisions:
+        try:
+            parsed = json.loads(decisions) or {}
+        except ValueError:
+            parsed = {}
+    return PersonImportService(db, current_user).run(
+        file,
+        dry_run=dry_run,
+        default_role=default_role,
+        default_class_id=default_class_id,
+        decisions=parsed,
+    )
 
 
 @router.get("/{person_id}", response_model=PersonResponse)
