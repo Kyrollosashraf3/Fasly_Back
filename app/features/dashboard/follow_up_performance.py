@@ -403,19 +403,26 @@ class FollowUpPerformanceService(BaseService):
 
         A servant's score is the sum of his five ticks per review (max 5). The
         rows carry the contacts, so an amin can call or message him right away.
+
+        A check row exists only when something was ticked, so the denominator
+        is the number of Fridays the class sheet was taken - not the servant's
+        own rows (a servant who did nothing has none).
         """
+        weeks_by_class: dict[int, set] = {}
+        for r in checks:
+            if r.date is not None:
+                weeks_by_class.setdefault(r.class_id, set()).add(r.date)
+
         agg: dict[int, dict] = {}
         for r in checks:
-            row = agg.setdefault(
-                r.teacher_assignment_id, {"score": 0, "checks": 0, "last": None}
-            )
-            row["checks"] += 1
+            row = agg.setdefault(r.teacher_assignment_id, {"score": 0, "last": None})
             row["score"] += sum(1 for flag in SERVANT_FLAGS if getattr(r, flag))
             if row["last"] is None or r.date > row["last"]:
                 row["last"] = r.date
 
         rows = []
         for t in servants:
+            weeks = len(weeks_by_class.get(t.class_id, ()))
             row = agg.get(t.id)
             if row is None:
                 rows.append(
@@ -426,7 +433,7 @@ class FollowUpPerformanceService(BaseService):
                         "class_name": labels.get(t.class_id, ""),
                         "phone": t.phone,
                         "phone_2": t.phone_2,
-                        "checks": 0,
+                        "checks": weeks,
                         "score": 0,
                         "avg": 0.0,
                         "last": None,
@@ -434,7 +441,7 @@ class FollowUpPerformanceService(BaseService):
                     }
                 )
                 continue
-            avg = round(row["score"] / row["checks"], 2) if row["checks"] else 0.0
+            avg = round(row["score"] / weeks, 2) if weeks else 0.0
             if avg >= WEAK_SCORE:
                 continue
             rows.append(
@@ -445,7 +452,7 @@ class FollowUpPerformanceService(BaseService):
                     "class_name": labels.get(t.class_id, ""),
                     "phone": t.phone,
                     "phone_2": t.phone_2,
-                    "checks": row["checks"],
+                    "checks": weeks,
                     "score": row["score"],
                     "avg": avg,
                     "last": _iso(row["last"]),

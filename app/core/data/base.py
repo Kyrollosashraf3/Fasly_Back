@@ -67,6 +67,9 @@ class WeeklySheetService(BaseService):
     person_label: str = "User assignment"
 
     IDENTITY = ("date",)
+    #: The boolean columns of the sheet. They hold TRUE or NULL only: a fact
+    #: that did not happen is not written as ``false``; it is simply absent.
+    FLAG_FIELDS: tuple[str, ...] = ()
 
     def query(self) -> Query:
         return self.classes_query(self.model)
@@ -100,22 +103,42 @@ class WeeklySheetService(BaseService):
     def create(self, data):
         assignment = self._person(getattr(data, self.person_fk))
         record = self._save(assignment, data, data.date or date.today())
+        if record is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"{self.label}: tick at least one item before saving.",
+            )
         commit(self.db, f"{self.label} save assignment={assignment.id}")
         return record
 
     def create_bulk(self, data) -> list:
         action_date = data.date or date.today()
-        records = [
-            self._save(self._person(getattr(item, self.person_fk)), item, action_date)
-            for item in data.items
-        ]
+        records = []
+        for item in data.items:
+            record = self._save(
+                self._person(getattr(item, self.person_fk)), item, action_date
+            )
+            # A line with nothing ticked is not a record: it is skipped (and an
+            # older row it replaces is removed inside ``_save``).
+            if record is not None:
+                records.append(record)
         commit(self.db, f"{self.label} bulk {action_date}")
         return records
 
     def update(self, record_id: int, data):
         record = self.get(record_id)
         self.can_write(getattr(record, self.person_attr))
-        apply_update(record, data, skip=self.IDENTITY)
+        apply_update(record, data, skip=self.IDENTITY + self.FLAG_FIELDS)
+        for field in self.FLAG_FIELDS:
+            if field in data.model_fields_set:
+                setattr(record, field, True if getattr(data, field) else None)
+        if not any(getattr(record, field) for field in self.FLAG_FIELDS) and not (
+            record.note or ""
+        ).strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"{self.label}: nothing recorded. Delete the row instead.",
+            )
         record.recorded_by = self.user_id
         commit(self.db, f"{self.label} update id={record_id}")
         return record
@@ -141,6 +164,18 @@ class WeeklySheetService(BaseService):
             )
             .first()
         )
+        # TRUE or NULL, never FALSE: only what actually happened is written.
+        flags = {
+            field: True if getattr(data, field, None) else None
+            for field in self.FLAG_FIELDS
+        }
+        note = getattr(data, "note", None)
+        if not any(flags.values()) and not (note or "").strip():
+            # Nothing happened, so nothing is stored: an absent person keeps no
+            # row, and a row that lost its last tick goes away.
+            if record is not None:
+                self.db.delete(record)
+            return None
         if record is None:
             record = self.model(
                 **{
@@ -154,5 +189,7 @@ class WeeklySheetService(BaseService):
             self.db.add(record)
         else:
             record.recorded_by = self.user_id
-        apply_update(record, data, skip=self.IDENTITY)
+        apply_update(record, data, skip=self.IDENTITY + self.FLAG_FIELDS)
+        for field, value in flags.items():
+            setattr(record, field, value)
         return record

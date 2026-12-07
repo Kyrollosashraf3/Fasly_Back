@@ -414,7 +414,6 @@ class DashboardService(BaseService):
         ]
 
         boys_by_id = {b.id: b for b in boys}
-        teachers_by_id = {t.id: t.name for t in teachers}
         histories = self._histories(attends)
 
         # The streak list can be measured over its own Friday range, so it keeps
@@ -428,7 +427,7 @@ class DashboardService(BaseService):
 
         dates = sorted({a.date for a in attends if a.date})
         last_date = dates[-1] if dates else None
-        servant_list = self._servant_scores(checks, teachers_by_id)
+        servant_list = self._servant_scores(checks, teachers)
 
         period_days = max(1, period_days)
         period_start = date_from or (date.today() - timedelta(days=period_days))
@@ -573,12 +572,21 @@ class DashboardService(BaseService):
         season_from = _season_start()
         week_from = date.today() - timedelta(days=7)
 
+        # A check row exists only when something was ticked, so a servant who
+        # did nothing has no row. The denominator of his card is the Fridays
+        # his class sheet was actually taken, not his own row count.
+        season_check_weeks = (
+            len(self._check_session_dates(classes, season_from))
+            if is_servant_view
+            else 0
+        )
+
         week = self._window_stats(boys, attends, checks, follow_ups, week_from)
         season = (
             # A servant's season card is his own Friday sheet, not his boys'
             # attendance rows: the home screen then reads exactly what the
             # servants' performance table reads for him.
-            self._own_scorecard(checks, follow_ups, season_from)
+            self._own_scorecard(checks, follow_ups, season_from, season_check_weeks)
             if is_servant_view
             # An amin's card is the boys performance page's own arithmetic -
             # per-class completed Fridays, session-aware absence - so the two
@@ -676,13 +684,31 @@ class DashboardService(BaseService):
             "reached": reached,
         }
 
+    def _check_session_dates(
+        self, class_ids: list[int], date_from: date | None = None
+    ) -> set[date]:
+        """The Fridays a class's servant-review sheet was recorded (any servant).
+
+        A check row only exists for a fact that happened, so this - not the
+        number of rows - is what a ratio per Friday is measured against.
+        """
+        query = self.db.query(TeacherCheck.date).filter(
+            TeacherCheck.class_id.in_(class_ids)
+        )
+        if date_from is not None:
+            query = query.filter(TeacherCheck.date >= date_from)
+        return {row[0] for row in query.distinct().all() if row[0] is not None}
+
     @staticmethod
-    def _own_scorecard(checks: list, follow_ups: list, date_from: date) -> dict:
+    def _own_scorecard(
+        checks: list, follow_ups: list, date_from: date, sessions: int
+    ) -> dict:
         """One servant's season, counted the way the servants' table counts it.
 
         The Friday review sheet is the only source: the denominator is the
-        Fridays that have a row, and each ratio is that column's ticks over
-        them - the same ``_servant_scores`` arithmetic the amin sees.
+        number of Fridays his class sheet was taken (``sessions``), and each
+        ratio is that column's ticks over them - the same ``_servant_scores``
+        arithmetic the amin sees. Missing a Friday means no row and no tick.
         """
         today = date.today()
 
@@ -690,7 +716,9 @@ class DashboardService(BaseService):
             return value is not None and date_from <= value <= today
 
         filled = [c for c in checks if inside(c.date)]
-        weeks = len(filled)
+        # ``sessions`` is the class's real denominator; if it is unknown (rows
+        # recorded under an older class), fall back to the servant's own dates.
+        weeks = sessions or len({c.date for c in filled})
         ticks = {
             flag: sum(1 for c in filled if getattr(c, flag))
             for flag in DashboardService.SERVANT_FLAGS
@@ -1220,27 +1248,36 @@ class DashboardService(BaseService):
     SERVANT_FLAGS = ("attend", "prepare", "liturgy", "follow", "teachers_meeting")
 
     @staticmethod
-    def _servant_scores(checks: list, teachers_by_id: dict) -> list[dict]:
+    def _servant_scores(checks: list, teachers: list) -> list[dict]:
         """Per-servant true-counts, sorted by score desc then name.
 
         Score = attend + prepare + liturgy + follow + teachers_meeting (max 5).
         ``teacher_id`` in the payload is the servant's assignment id.
+
+        A check row exists only when something was ticked, so ``checks`` is the
+        number of Fridays the class sheet was taken - never the servant's own
+        row count. That way a servant who did nothing still shows up with 0
+        ticks against the same denominator as everyone else.
         """
-        servants: dict = {}
+        weeks_by_class: dict = {}
         for r in checks:
-            key = r.teacher_assignment_id
-            s = servants.setdefault(
-                key,
-                {
-                    "teacher_id": key,
-                    "teacher_name": teachers_by_id.get(key, "—"),
-                    "class_id": r.class_id,
-                    "score": 0,
-                    "checks": 0,
-                    **{flag: 0 for flag in DashboardService.SERVANT_FLAGS},
-                },
-            )
-            s["checks"] += 1
+            if r.date is not None:
+                weeks_by_class.setdefault(r.class_id, set()).add(r.date)
+
+        servants: dict = {}
+        for t in teachers:
+            servants[t.id] = {
+                "teacher_id": t.id,
+                "teacher_name": t.name,
+                "class_id": t.class_id,
+                "score": 0,
+                "checks": len(weeks_by_class.get(t.class_id, ())),
+                **{flag: 0 for flag in DashboardService.SERVANT_FLAGS},
+            }
+        for r in checks:
+            s = servants.get(r.teacher_assignment_id)
+            if s is None:
+                continue
             for flag in DashboardService.SERVANT_FLAGS:
                 if getattr(r, flag):
                     s[flag] += 1

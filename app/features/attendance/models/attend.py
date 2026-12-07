@@ -56,8 +56,10 @@ class Attend(Base):
     user_assignment_id = Column(Integer, nullable=False, index=True)
     class_id = Column(Integer, nullable=False, index=True)
     date = Column(Date, nullable=False, default=date.today, index=True)
-    present = Column(Boolean, nullable=False, default=False)
-    liturgy = Column(Boolean, nullable=False, default=False)
+    # TRUE or NULL only: an unticked fact is not recorded as "false" - the
+    # absent person keeps no row at all (see ``WeeklySheetService._save``).
+    present = Column(Boolean, nullable=True, default=None)
+    liturgy = Column(Boolean, nullable=True, default=None)
     note = Column(Text, nullable=True)
     recorded_by = Column(
         Integer,

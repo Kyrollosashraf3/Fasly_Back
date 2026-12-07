@@ -57,11 +57,13 @@ class TeacherCheck(Base):
     class_id = Column(Integer, nullable=False, index=True)
     date = Column(Date, nullable=False, default=date.today, index=True)
 
-    attend = Column(Boolean, nullable=False, default=False)
-    prepare = Column(Boolean, nullable=False, default=False)
-    liturgy = Column(Boolean, nullable=False, default=False)
-    follow = Column(Boolean, nullable=False, default=False)
-    teachers_meeting = Column(Boolean, nullable=False, default=False)
+    # TRUE or NULL only - a fact that did not happen is not stored as "false",
+    # and a servant who did nothing that Friday keeps no row at all.
+    attend = Column(Boolean, nullable=True, default=None)
+    prepare = Column(Boolean, nullable=True, default=None)
+    liturgy = Column(Boolean, nullable=True, default=None)
+    follow = Column(Boolean, nullable=True, default=None)
+    teachers_meeting = Column(Boolean, nullable=True, default=None)
     note = Column(Text, nullable=True)
 
     recorded_by = Column(

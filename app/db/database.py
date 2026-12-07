@@ -113,6 +113,39 @@ def _ensure_default_church() -> int:
     return church_id
 
 
+#: The weekly sheets keep TRUE or NULL only. These are the columns that were
+#: created NOT NULL while a "false" tick was still stored.
+_NULLABLE_SHEET_FLAGS = (
+    ("attends", ("present", "liturgy")),
+    (
+        "teacher_checks",
+        ("attend", "prepare", "liturgy", "follow", "teachers_meeting"),
+    ),
+)
+
+
+def _normalise_sheet_flags() -> None:
+    """Let the weekly sheets store TRUE or NULL, never FALSE.
+
+    A row now keeps a tick only when the fact happened, and an absent person
+    keeps no row at all, so the column has to accept NULL and the old ``false``
+    ticks (same meaning as "no fact") are folded into it. Both statements are
+    idempotent: running them on every boot changes nothing after the first.
+    """
+    if engine.dialect.name != "postgresql":
+        return
+    with engine.begin() as conn:
+        for table, columns in _NULLABLE_SHEET_FLAGS:
+            for column in columns:
+                conn.execute(
+                    text(f"ALTER TABLE {table} ALTER COLUMN {column} DROP NOT NULL")
+                )
+                conn.execute(
+                    text(f"UPDATE {table} SET {column} = NULL WHERE {column} IS FALSE")
+                )
+    logger.info("Weekly sheet flags normalised to TRUE/NULL")
+
+
 def create_tables() -> None:
     """Ensure all ORM tables exist on fresh DBs and baseline roles/church are seeded.
 
@@ -149,6 +182,7 @@ def create_tables() -> None:
     )
 
     Base.metadata.create_all(bind=engine)
+    _normalise_sheet_flags()
     _seed_roles()
     _ensure_default_church()
 

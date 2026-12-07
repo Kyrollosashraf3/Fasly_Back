@@ -391,7 +391,9 @@ class SeedService(BaseService):
                     user_assignment_id=assignment.id,
                     date=session_day,
                     present=True,
-                    liturgy=(boy_index + session_index) % 3 == 0,
+                    # TRUE or NULL only - demo rows follow the same rule as
+                    # the API: a fact that did not happen is not stored.
+                    liturgy=True if (boy_index + session_index) % 3 == 0 else None,
                     recorded_by=recorder.id,
                 )
             )

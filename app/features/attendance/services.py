@@ -43,6 +43,7 @@ class AttendanceService(WeeklySheetService):
     person_attr = "user_assignment"
     person_label = "User assignment"
     label = "Attendance"
+    FLAG_FIELDS = ("present", "liturgy")
 
     def query(self):
         return scope_attendance(self.db, self.db.query(Attend), self.user)
