@@ -935,8 +935,15 @@ def _scope_persons_by_assignment(
     *,
     role_names: Iterable[str] | None = None,
     class_id: int | None = None,
+    include_unassigned: bool = False,
 ) -> Query:
-    """Person rows with an active assignment matching role/class and caller scope."""
+    """Person rows with an active assignment matching role/class and caller scope.
+
+    ``include_unassigned`` also keeps people who hold no active assignment in
+    this church. The directory creates the person first and his assignment
+    right after, so the new row has to stay readable in between (and remain
+    findable if the assignment step is abandoned).
+    """
     query = scope_church(query, Person, user)
     if is_only_boy(user):
         return query.filter(Person.id == (user.person_id or -1))
@@ -947,7 +954,12 @@ def _scope_persons_by_assignment(
 
     mine = my_class_ids(db, user)
     class_restricted = mine is not None and RoleEnum.ABONA not in effective_role_enums(user)
-    if role_names is None and class_id is None and not class_restricted:
+    if (
+        role_names is None
+        and class_id is None
+        and not class_restricted
+        and not include_unassigned
+    ):
         return query
 
     sub = db.query(UserAssignment.person_id).filter(UserAssignment.is_active.is_(True))
@@ -962,7 +974,17 @@ def _scope_persons_by_assignment(
         sub = sub.filter(UserAssignment.class_id == class_id)
     elif class_restricted:
         sub = sub.filter(UserAssignment.class_id.in_(mine or [-1]))
-    return query.filter(Person.id.in_(sub))
+    if not include_unassigned:
+        return query.filter(Person.id.in_(sub))
+
+    # Nobody has assigned this person yet: he belongs to no class, so the
+    # class cut above would hide him from the very directory that just made him.
+    assigned = db.query(UserAssignment.person_id).filter(
+        UserAssignment.is_active.is_(True)
+    )
+    if church_ids is not None:
+        assigned = assigned.filter(UserAssignment.church_id.in_(church_ids))
+    return query.filter(or_(Person.id.in_(sub), ~Person.id.in_(assigned)))
 
 
 def scope_persons(
@@ -979,6 +1001,7 @@ def scope_persons(
         user,
         role_names=(role_name,) if role_name else None,
         class_id=class_id,
+        include_unassigned=role_name is None,
     )
 
 

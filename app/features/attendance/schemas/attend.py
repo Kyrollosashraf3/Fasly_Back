@@ -1,6 +1,6 @@
 from datetime import date as DateType, datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.schemas.base import ORMResponse
 
@@ -38,6 +38,18 @@ class AttendResponse(ORMResponse):
     note: str | None = None
     recorded_by: int | None = None
     created_at: datetime
+
+    @field_validator("present", "liturgy", mode="before")
+    @classmethod
+    def _null_flag_is_false(cls, value: object) -> object:
+        """Rows stored before the flag column existed hold ``NULL``.
+
+        The column is NOT NULL, but older writes (and the ``liturgy`` column
+        being added later) left ``NULL`` behind. A missing tick is «not there»,
+        so the response reads it as ``False`` instead of failing validation for
+        the whole sheet.
+        """
+        return False if value is None else value
 
 
 class AttendItem(BaseModel):

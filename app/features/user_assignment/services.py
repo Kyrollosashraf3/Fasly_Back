@@ -9,10 +9,13 @@ from app.core.data.base import BaseService
 from app.core.data.common import (
     apply_update,
     commit,
+    deny,
     ensure_assignment_scope,
     ensure_assignment_writer,
     ensure_my_church,
+    ensure_my_class,
     get_or_404,
+    is_manager,
     scope_assignments,
 )
 from app.features.person.models.person import Person
@@ -44,7 +47,7 @@ class UserAssignmentService(BaseService):
         return assignment
 
     def create(self, data: UserAssignmentCreate) -> UserAssignment:
-        ensure_assignment_scope(self.user, data.class_id)
+        self._ensure_create_allowed(data)
         person, role, _ = self._resolve(
             data.person_id,
             data.role_id,
@@ -98,6 +101,21 @@ class UserAssignmentService(BaseService):
         ensure_assignment_scope(self.user, assignment.class_id)
         self.db.delete(assignment)
         commit(self.db, f"Assignment delete id={assignment_id}")
+
+    def _ensure_create_allowed(self, data: UserAssignmentCreate) -> None:
+        """Amin level assigns any role in scope; a servant enrols a boy in his own class.
+
+        A servant adds people from the attendance sheet and the people screen:
+        he creates the person and the BOY assignment in one go. He still cannot
+        hand out any other role, and only inside a class he answers for.
+        """
+        if is_manager(self.user):
+            ensure_assignment_scope(self.user, data.class_id)
+            return
+        role = self.db.get(Role, data.role_id)
+        if role is None or role.name != "BOY" or data.class_id is None:
+            deny("إدارة التعيينات لأمين الفصل فأعلى.")
+        ensure_my_class(self.db, self.user, data.class_id)
 
     def _resolve(
         self,
