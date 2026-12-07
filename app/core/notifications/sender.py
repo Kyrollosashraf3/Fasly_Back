@@ -9,7 +9,6 @@ subscription, not about a servant.
 import json
 from datetime import datetime, timezone
 
-from pywebpush import WebPushException, webpush
 from sqlalchemy.orm import Session
 
 from app.config import get_logger
@@ -52,6 +51,14 @@ def deliver(
     """
     if not push_enabled():
         logger.warning("push is not configured (VAPID keys missing); %d skips", len(devices))
+        return 0, len(devices)
+
+    # ``pywebpush`` is an optional runtime dependency: a deployment that has
+    # not enabled push must still boot and serve every other endpoint.
+    try:
+        from pywebpush import WebPushException, webpush
+    except ImportError:
+        logger.warning("pywebpush is not installed; %d pushes skipped", len(devices))
         return 0, len(devices)
 
     sent = failed = 0

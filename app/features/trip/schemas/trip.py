@@ -20,8 +20,14 @@ class TripCreate(BaseModel):
         description="قيمة الاشتراك بالجنيه لكل ولد",
         examples=[50],
     )
-    class_id: int = Field(
-        ..., description="الفصل الذي تنتمي له الرحلة (مفتاح خارجي لجدول الفصول)"
+    class_id: int | None = Field(
+        None, description="الفصل الأساسي للرحلة، ويُستخدم كافتراضي إذا لم تُرسل class_ids"
+    )
+    class_ids: list[int] | None = Field(
+        None, description="الفصول المستهدفة بالرحلة"
+    )
+    target_type: str = Field(
+        "boy", description="نوع المستهدف: boy أو teacher"
     )
     created_at: date | None = Field(
         None,
@@ -49,6 +55,14 @@ class TripCreate(BaseModel):
             return value.strip() or value
         return value
 
+    @field_validator("target_type", mode="before")
+    @classmethod
+    def _validate_target_type(cls, value: object) -> str:
+        target_type = str(value or "boy").strip().lower()
+        if target_type not in ("boy", "teacher"):
+            raise ValueError("target_type must be 'boy' or 'teacher'.")
+        return target_type
+
 
 class TripUpdate(BaseModel):
     """تعديل جزئي للرحلة - كل الحقول اختيارية."""
@@ -56,6 +70,8 @@ class TripUpdate(BaseModel):
     name: str | None = Field(None, max_length=200)
     cost: int | None = Field(None, ge=0)
     class_id: int | None = None
+    class_ids: list[int] | None = None
+    target_type: str | None = None
     created_at: date | None = None
     status: str | None = Field(None, description="active أو inactive")
 
@@ -76,11 +92,23 @@ class TripUpdate(BaseModel):
             return value
         return v
 
+    @field_validator("target_type", mode="before")
+    @classmethod
+    def _validate_target_type(cls, value: object) -> object:
+        if value is None:
+            return None
+        target_type = str(value).strip().lower()
+        if target_type not in ("boy", "teacher"):
+            raise ValueError("target_type must be 'boy' or 'teacher'.")
+        return target_type
+
 
 class TripResponse(ORMResponse):
     id: int
     name: str
     cost: int
-    class_id: int
+    class_id: int | None = None
+    class_ids: list[int] = Field(default_factory=list)
+    target_type: str | None = None
     created_at: date
     status: str

@@ -3,60 +3,80 @@
 A number is registered by an administrator (or imported from a sheet) with
 ``password_hash = NULL``; the owner then picks his password from ``/auth/signup``.
 That single rule is what ``pending_signup`` means everywhere in the app.
+
+Who a login *is* lives in ``persons``; what he may do lives in ``user_assigns``.
+The account only points at its person (``users.person_id``) and every role
+other than SUPER_ADMIN is materialised as active assignments.
 """
 
 from __future__ import annotations
 
 from fastapi import HTTPException, status
-from sqlalchemy.orm import Query
+from sqlalchemy.orm import Query, joinedload
 
 from app.core.auth.security import get_password_hash
 from app.core.data.base import BaseService
 from app.core.data.common import (
-    MANAGERS,
     bulk_create,
     commit,
+    deactivate_role_assignments,
     deny,
+    ensure_assignment,
     ensure_manager,
     ensure_my_church,
+    ensure_my_class,
+    ensure_phone_free,
     ensure_unique,
     get_or_404,
+    has_role,
+    is_manager,
+    is_unrestricted,
     normalise_name,
     normalise_phone,
+    role_name_for_enum,
     scope_users,
     target_church_id,
+    user_active_assignments,
 )
-from app.features.boy.models.boy import Boy
-from app.models.enums import RoleEnum
-from app.features.school_class.models.general_admin_class import GeneralAdminClass
+from app.features.person.models.person import Person
+from app.features.role.models.role import Role
 from app.features.school_class.models.school_class import SchoolClass
-from app.features.teacher.models.teacher import Teacher
 from app.features.user.models.user import User
-from app.features.user.schemas.user import (
-    UserCreate,
-    UserImportRow,
-    UserUpdate,
-    check_owner,
-)
+from app.features.user.schemas.user import UserCreate, UserImportRow, UserUpdate
+from app.features.user_assignment.models.user_assignment import UserAssignment
+from app.models.enums import RoleEnum
 
-#: Roles that live on a servant row (and therefore inherit his class).
-OWNER_ROLES = (RoleEnum.TEACHER, RoleEnum.ADMIN)
+#: Roles an import sheet may create (they all hang off a single class).
+SERVANT_ROLES = (RoleEnum.TEACHER, RoleEnum.ADMIN)
+IMPORT_ROLES = (*SERVANT_ROLES, RoleEnum.USER)
 
-from sqlalchemy import or_
 
 def get_user_by_phone(db, phone: str):
-    normalized = normalise_phone(phone)
-    return db.query(User).filter(User.phone == normalized).first()
+    return db.query(User).filter(User.phone == normalise_phone(phone)).first()
 
+
+def _bad_request(detail: str) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
 
 
 class UserService(BaseService):
-    """read : super_admin all | admin accounts of his class | teacher/user own
-    write: super_admin all | admin accounts of his class
+    """read : super_admin all | managers the accounts of their scope | others own
+    write: managers only (granting GENERAL_ADMIN / ABONA / SUPER_ADMIN: platform owner)
     """
 
     def query(self) -> Query:
-        return scope_users(self.db, self.db.query(User), self.user)
+        return scope_users(
+            self.db,
+            self.db.query(User).options(
+                joinedload(User.person)
+                .joinedload(Person.assignments)
+                .joinedload(UserAssignment.role),
+                joinedload(User.person)
+                .joinedload(Person.assignments)
+                .joinedload(UserAssignment.class_),
+            ),
+            self.user,
+        )
 
     def list_users(self) -> list[User]:
         return self.query().order_by(User.phone).all()
@@ -73,92 +93,60 @@ class UserService(BaseService):
     # ----------------------------------------------------------------- write
     def create_user(self, data: UserCreate) -> User:
         ensure_manager(self.user)
-        if data.role == RoleEnum.SUPER_ADMIN and self.user.role != RoleEnum.SUPER_ADMIN:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Only the super admin can create a super admin account.",
-            )
-        if data.role == RoleEnum.GENERAL_ADMIN and self.user.role != RoleEnum.SUPER_ADMIN:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Only the super admin can create a stage amin account.",
-            )
-        if data.role == RoleEnum.ABONA and self.user.role != RoleEnum.SUPER_ADMIN:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Only the platform owner can create a church amin account.",
-            )
-        if data.role == RoleEnum.GENERAL_ADMIN and not data.teacher_id:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="A stage amin must link a servant - his classes hang off that row.",
-            )
-        self._ensure_owner_in_scope(data.teacher_id, data.boy_id)
+        self._ensure_can_grant(data.role)
         ensure_unique(self.db, User, "phone", data.phone, label="Account")
-        self._ensure_owner_free(data.teacher_id, data.boy_id)
+        ensure_phone_free(
+            self.db,
+            phone=data.phone,
+            exclude_person_id=data.person_id,
+            label="Account",
+        )
 
-        church_id = self._account_church(data.church_id, data.teacher_id, data.boy_id)
+        person = self._load_person(data.person_id) if data.person_id else None
+        church_id = target_church_id(
+            self.db, self.user, data.church_id, person=person
+        )
+        if person is None:
+            # No directory row yet (for example a church amin): create one so
+            # the login and its assignments have something to hang off.
+            person = Person(church_id=church_id, full_name=data.phone, phone=data.phone)
+            self.db.add(person)
+            self.db.flush()
+
         user = User(
             phone=data.phone,
             # no password yet = the owner sets it himself from /auth/signup
             password_hash=get_password_hash(data.password) if data.password else None,
             role=data.role,
             church_id=church_id,
-            teacher_id=data.teacher_id,
-            boy_id=data.boy_id,
+            person_id=person.id,
         )
         self.db.add(user)
-        if data.role == RoleEnum.GENERAL_ADMIN:
-            self.assign_classes(user, data.class_ids)
+        self.db.flush()
+        self._sync_assignments(user, class_ids=list(data.class_ids) or None)
         commit(self.db, f"User create phone={data.phone} role={data.role.value}")
         return user
 
     def assign_classes(self, user: User, class_ids: list[int]) -> None:
-        """Replace the classes this stage amin's servant row answers for.
+        """Replace the classes this stage amin answers for.
 
         Only the platform owner or the church amin may hand out a group of
-        classes - otherwise a stage amin could widen his own scope. A church
-        amin is confined to his own church's classes. The rows are written
-        through the session, not committed here, so an account and its classes
-        land together.
+        classes - otherwise a stage amin could widen his own scope. Rows are
+        written through the session, not committed here.
         """
-        if self.user.role not in (RoleEnum.SUPER_ADMIN, RoleEnum.ABONA):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Only the church amin can choose a stage amin's classes.",
-            )
-        if user.teacher_id is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Link the stage amin to a servant before choosing his classes.",
-            )
+        if not has_role(self.user, RoleEnum.SUPER_ADMIN, RoleEnum.ABONA):
+            deny("Only the church amin can choose a stage amin's classes.")
+        ensure_my_church(self.db, self.user, user.church_id)
         wanted = list(dict.fromkeys(int(class_id) for class_id in class_ids))
         for class_id in wanted:
-            klass = get_or_404(self.db, SchoolClass, class_id, "Class")
-            ensure_my_church(self.db, self.user, klass.church_id)
-        teacher = self.db.get(Teacher, user.teacher_id)
-        ensure_my_church(self.db, self.user, teacher.church_id)
-        # Reconciled, not replaced: writing the whole list again would insert a
-        # class the servant already owns and hit the unique (teacher, class) index.
-        owned = {link.class_id for link in teacher.managed_classes}
-        for link in [row for row in teacher.managed_classes if row.class_id not in wanted]:
-            teacher.managed_classes.remove(link)
-        for class_id in [row for row in wanted if row not in owned]:
-            teacher.managed_classes.append(
-                GeneralAdminClass(
-                    class_id=class_id,
-                    church_id=self.church_for(class_id=class_id),
-                )
-            )
+            get_or_404(self.db, SchoolClass, class_id, "Class")
+        self._sync_assignments(user, class_ids=wanted)
 
     def set_managed_classes(self, user_id: int, class_ids: list[int]) -> User:
         """``PUT /auth/users/{id}/classes`` - the stage amin's whole class list."""
         user = self.get_user(user_id)
         if user.role != RoleEnum.GENERAL_ADMIN:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Account {user_id} is not a stage amin.",
-            )
+            raise _bad_request(f"Account {user_id} is not a stage amin.")
         self.assign_classes(user, class_ids)
         commit(self.db, f"Stage amin id={user_id} classes={len(class_ids)}")
         return user
@@ -168,40 +156,76 @@ class UserService(BaseService):
         fields = data.model_dump(exclude_unset=True)
         password = fields.pop("password", None)
 
-        if self.user.role not in MANAGERS:
+        if not is_manager(self.user):
             return self._reset_own_password(user, fields, password)
 
-        # The schema already validated the payload; re-check the *merged* row
-        # so a partial PATCH can never leave role and owner out of sync.
-        if fields:
-            self._ensure_merged_row_valid(user, fields)
+        old_role, old_church = user.role, user.church_id
+        new_role = fields.get("role", old_role)
+        person_id = fields.get("person_id", user.person_id)
+
+        if old_role == RoleEnum.SUPER_ADMIN:
+            self._ensure_can_grant(RoleEnum.SUPER_ADMIN)
+        if "role" in fields:
+            self._ensure_can_grant(new_role, old_role)
+        if new_role != RoleEnum.SUPER_ADMIN and person_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Every account except a super admin must be linked to a person.",
+            )
+        if "person_id" in fields and person_id is not None and person_id != user.person_id:
+            self._load_person(person_id, exclude_user_id=user.id)
+
+        role_changed = new_role != old_role
+        old_name = role_name_for_enum(old_role)
+        # Captured before anything moves: a role change inherits these classes.
+        old_classes = (
+            self._current_class_ids(user, old_name)
+            if role_changed and old_name is not None
+            else []
+        )
 
         if "phone" in fields:
             ensure_unique(
                 self.db, User, "phone", fields["phone"], exclude_id=user_id,
                 label="Account",
             )
+            ensure_phone_free(
+                self.db,
+                phone=fields["phone"],
+                exclude_person_id=person_id,
+                exclude_user_id=user_id,
+                label="Account",
+            )
             user.phone = fields["phone"]
         if "role" in fields:
-            user.role = fields["role"]
-            if user.role != RoleEnum.GENERAL_ADMIN and user.teacher is not None:
-                # Nobody owns a group of classes outside the stage-amin role.
-                user.teacher.managed_classes = []
-        if "teacher_id" in fields and fields["teacher_id"] != user.teacher_id:
-            old_teacher = user.teacher
-            user.teacher_id = fields["teacher_id"]
-            if old_teacher is not None:
-                # The group follows the servant, so relinking leaves the row he
-                # gave up with no scope waiting behind it.
-                old_teacher.managed_classes = []
-        if "boy_id" in fields:
-            user.boy_id = fields["boy_id"]
-        if "church_id" in fields:
-            if self.user.role != RoleEnum.SUPER_ADMIN:
+            user.role = new_role
+        if "person_id" in fields:
+            user.person_id = person_id
+        church_changed = False
+        if "church_id" in fields and fields["church_id"] != user.church_id:
+            if not is_unrestricted(self.user):
                 deny("Only the platform owner can move an account between churches.")
-            user.church_id = target_church_id(self.db, self.user, fields["church_id"])
+            person = self.db.get(Person, person_id) if person_id is not None else None
+            user.church_id = target_church_id(
+                self.db, self.user, fields["church_id"], person=person
+            )
+            church_changed = True
         if password:
             user.password_hash = get_password_hash(password)
+
+        if fields:
+            self.db.flush()
+            if (role_changed or church_changed) and user.person_id is not None:
+                # Retire the previous role so the old scope cannot linger.
+                if role_changed and old_name is not None and old_church is not None:
+                    deactivate_role_assignments(
+                        self.db,
+                        person_id=user.person_id,
+                        church_id=old_church,
+                        role_name=old_name,
+                        keep_class_ids=[],
+                    )
+                self._sync_assignments(user, inherit=old_classes)
 
         commit(self.db, f"User update id={user_id}")
         return user
@@ -209,11 +233,8 @@ class UserService(BaseService):
     def delete_user(self, user_id: int) -> None:
         user = self.get_user(user_id)
         ensure_manager(self.user)
-        if user.id == self.user_id:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="You cannot delete your own account.",
-            )
+        if user.id == self.user.id:
+            raise _bad_request("You cannot delete your own account.")
         self.db.delete(user)
         commit(self.db, f"User delete id={user_id}")
 
@@ -221,10 +242,10 @@ class UserService(BaseService):
     def add_list(self, items: list[UserImportRow]) -> dict:
         """Excel / CSV import of accounts.
 
-        Each row is ``phone | class_name | name | role``: the servant named in
-        the row is looked up in that class and created when missing, so one
-        sheet is enough to stand the accounts up. Checked once up front so a
-        non-manager gets a single 403 instead of one failure per row.
+        Each row is ``phone | class_name | name | role``. The servant named in
+        the row is looked up in that class (created when missing); a boy must
+        already exist. Checked once up front so a non-manager gets a single
+        403 instead of one failure per row.
         """
         ensure_manager(self.user)
         return bulk_create(
@@ -235,170 +256,183 @@ class UserService(BaseService):
     def _reset_own_password(
         self, user: User, fields: dict, password: str | None
     ) -> User:
-        """A servant or a boy may reset *his own* password - and nothing else.
-        Role, owner links and the phone are privileged fields."""
-        if user.id != self.user_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="You do not have permission to perform this operation.",
-            )
+        """A servant or a boy may reset *his own* password - and nothing else."""
+        if user.id != self.user.id:
+            deny("You do not have permission to perform this operation.")
         if fields:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Only an administrator can change that.",
-            )
+            deny("Only an administrator can change that.")
         if not password:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST, detail="Nothing to update."
-            )
+            raise _bad_request("Nothing to update.")
         user.password_hash = get_password_hash(password)
         commit(self.db, f"User password reset id={user.id} (self)")
         return user
 
     # -------------------------------------------------------------- internals
-    def _ensure_merged_row_valid(self, user: User, fields: dict) -> None:
-        role = fields.get("role", user.role)
-        teacher_id = fields.get("teacher_id", user.teacher_id)
-        boy_id = fields.get("boy_id", user.boy_id)
-
-        if role == RoleEnum.SUPER_ADMIN and self.user.role != RoleEnum.SUPER_ADMIN:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Only the super admin can grant that role.",
-            )
-        if (
-            role in (RoleEnum.GENERAL_ADMIN, RoleEnum.ABONA)
-            and role != user.role
-            and self.user.role != RoleEnum.SUPER_ADMIN
-        ):
-            # A stage amin / church amin must not be granted by a lower role,
-            # and must not hand the role to anybody himself.
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Only the super admin can grant that role.",
-            )
-        try:
-            check_owner(role, teacher_id, boy_id)
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
-            ) from exc
-
-        self._ensure_owner_in_scope(
-            fields.get("teacher_id"), fields.get("boy_id")
-        )
-        self._ensure_owner_free(
-            fields["teacher_id"]
-            if "teacher_id" in fields and fields["teacher_id"] != user.teacher_id
-            else None,
-            fields["boy_id"]
-            if "boy_id" in fields and fields["boy_id"] != user.boy_id
-            else None,
-            exclude_id=user.id,
-        )
-
-    def _account_church(
-        self,
-        requested_church_id: int | None,
-        teacher_id: int | None,
-        boy_id: int | None,
-    ) -> int:
-        """Church of a new account: an explicit id, else its owner's church."""
-        person = None
-        if teacher_id is not None:
-            person = self.db.get(Teacher, teacher_id)
-        elif boy_id is not None:
-            person = self.db.get(Boy, boy_id)
-        return target_church_id(
-            self.db, self.user, requested_church_id, person=person
-        )
-
-    def _ensure_owner_in_scope(
-        self, teacher_id: int | None, boy_id: int | None
+    def _ensure_can_grant(
+        self, role: RoleEnum, current: RoleEnum | None = None
     ) -> None:
-        if teacher_id is not None:
-            teacher = get_or_404(self.db, Teacher, teacher_id, "Servant")
-            ensure_my_church(self.db, self.user, teacher.church_id)
-            self.ensure_class(teacher.class_id)
-        if boy_id is not None:
-            boy = get_or_404(self.db, Boy, boy_id, "Boy")
-            ensure_my_church(self.db, self.user, boy.church_id)
-            self.ensure_class(boy.class_id)
+        """SUPER_ADMIN, GENERAL_ADMIN and ABONA are granted by the platform owner only."""
+        privileged = role == RoleEnum.SUPER_ADMIN or (
+            role in (RoleEnum.GENERAL_ADMIN, RoleEnum.ABONA) and role != current
+        )
+        if privileged and not is_unrestricted(self.user):
+            deny("Only the platform owner can grant that role.")
 
-    def _ensure_owner_free(
+    def _load_person(
+        self, person_id: int, exclude_user_id: int | None = None
+    ) -> Person:
+        """An in-scope person who does not have a login yet."""
+        person = get_or_404(self.db, Person, person_id, "Person")
+        ensure_my_church(self.db, self.user, person.church_id)
+        query = self.db.query(User.id).filter(User.person_id == person_id)
+        if exclude_user_id is not None:
+            query = query.filter(User.id != exclude_user_id)
+        if query.first() is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="That person already has a login.",
+            )
+        return person
+
+    def _current_class_ids(self, user: User, role_name: str | None) -> list[int]:
+        """Classes the account's person already holds an active ``role_name`` in."""
+        if role_name is None:
+            return []
+        rows = user_active_assignments(self.db, user, role_names=[role_name])
+        return sorted({a.class_id for a in rows if a.class_id is not None})
+
+    def _sync_assignments(
         self,
-        teacher_id: int | None,
-        boy_id: int | None,
-        exclude_id: int | None = None,
-    ) -> None:
-        """One login per servant and one per boy - both owner columns are
-        UNIQUE, and this says so in plain words instead of a raw 409."""
-        for column, value, label in (
-            ("teacher_id", teacher_id, "servant"),
-            ("boy_id", boy_id, "boy"),
-        ):
-            if value is None:
-                continue
-            query = self.db.query(User).filter(getattr(User, column) == value)
-            if exclude_id is not None:
-                query = query.filter(User.id != exclude_id)
-            if query.first() is not None:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=f"That {label} already has a login.",
+        user: User,
+        *,
+        class_ids: list[int] | None = None,
+        inherit: list[int] | None = None,
+    ) -> list[UserAssignment]:
+        """Make the person's active assignments match the account's role.
+
+        Classes come from, in order: ``class_ids`` (explicit), the assignments
+        the person already holds for this role, ``inherit`` (the previous
+        role's classes). ABONA is church-wide (no class). Anything else with
+        no class at all is a 400 - never a guess.
+        """
+        if user.role == RoleEnum.SUPER_ADMIN:
+            return []
+        role_name = role_name_for_enum(user.role)
+        if role_name is None or user.person_id is None or user.church_id is None:
+            return []
+
+        if user.role == RoleEnum.ABONA:
+            wanted: list[int | None] = [None]
+        else:
+            if class_ids is not None:
+                chosen = class_ids
+            else:
+                chosen = self._current_class_ids(user, role_name) or list(inherit or [])
+            wanted = list(dict.fromkeys(chosen))
+            if not wanted:
+                raise _bad_request(
+                    f"Choose at least one class for the {role_name} role."
                 )
+            for class_id in wanted:
+                ensure_my_class(self.db, self.user, class_id)
+                klass = self.db.get(SchoolClass, class_id)
+                if klass is None or klass.church_id != user.church_id:
+                    raise _bad_request("That class belongs to a different church.")
 
+        rows = [
+            ensure_assignment(
+                self.db,
+                person_id=user.person_id,
+                church_id=user.church_id,
+                role_name=role_name,
+                class_id=class_id,
+            )
+            for class_id in wanted
+        ]
+        deactivate_role_assignments(
+            self.db,
+            person_id=user.person_id,
+            church_id=user.church_id,
+            role_name=role_name,
+            keep_class_ids=wanted,
+        )
+        return rows
+
+    # ----------------------------------------------------------- import rows
     def _create_from_row(self, row: UserImportRow) -> User:
-        # Phone first: never leave a freshly created servant behind when the
+        # Phone first: never leave a freshly created person behind when the
         # account itself cannot be written.
         if get_user_by_phone(self.db, row.phone) is not None:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"phone: '{row.phone}' already has an account.",
             )
-        teacher_id = self._servant_for(row).id if row.role in OWNER_ROLES else None
-        boy_id = self._boy_for(row).id if row.role == RoleEnum.USER else None
-        return self.create_user(
-            UserCreate(
-                phone=row.phone,
-                role=row.role,
-                teacher_id=teacher_id,
-                boy_id=boy_id,
+        if row.role not in IMPORT_ROLES:
+            raise _bad_request("An import row can only create a boy, a teacher or an admin.")
+        try:
+            person = (
+                self._servant_for(row)
+                if row.role in SERVANT_ROLES
+                else self._boy_for(row)
             )
-        )
+            return self.create_user(
+                UserCreate(
+                    phone=row.phone,
+                    role=row.role,
+                    person_id=person.id,
+                    class_ids=[row.class_id],
+                )
+            )
+        except HTTPException:
+            self.db.rollback()
+            raise
 
-    def _servant_for(self, row: UserImportRow) -> Teacher:
-        """The servant named in the row, filed into his class when new."""
+    def _find_in_class(
+        self, row: UserImportRow, role_names: tuple[str, ...]
+    ) -> tuple[SchoolClass, Person | None]:
+        klass = get_or_404(self.db, SchoolClass, row.class_id, "Class")
+        ensure_my_class(self.db, self.user, klass.id)
         wanted = normalise_name(row.name)
-        for servant in (
-            self.db.query(Teacher).filter(Teacher.class_id == row.class_id).all()
-        ):
-            if normalise_name(servant.teacher_name) == wanted:
-                self.ensure_class(servant.class_id)
-                return servant
-        servant = Teacher(
-            teacher_name=row.name,
-            class_id=row.class_id,
-            church_id=self.church_for(class_id=row.class_id),
+        people = (
+            self.db.query(Person)
+            .join(UserAssignment, UserAssignment.person_id == Person.id)
+            .join(Role, Role.id == UserAssignment.role_id)
+            .filter(
+                Person.church_id == klass.church_id,
+                UserAssignment.class_id == klass.id,
+                UserAssignment.is_active.is_(True),
+                Role.name.in_(role_names),
+            )
+            .distinct()
+            .all()
         )
-        self.db.add(servant)
-        commit(self.db, f"Servant created during users import: {row.name}")
-        return servant
+        for person in people:
+            if normalise_name(person.full_name) == wanted:
+                return klass, person
+        return klass, None
 
-    def _boy_for(self, row: UserImportRow) -> Boy:
+    def _servant_for(self, row: UserImportRow) -> Person:
+        """The servant named in the row; created (as a person) when new."""
+        klass, person = self._find_in_class(row, ("TEACHER", "ADMIN"))
+        if person is not None:
+            return person
+        person = Person(church_id=klass.church_id, full_name=row.name)
+        self.db.add(person)
+        self.db.flush()
+        return person
+
+    def _boy_for(self, row: UserImportRow) -> Person:
         """The boy named in the row - never invented, only looked up."""
-        wanted = normalise_name(row.name)
-        for boy in self.db.query(Boy).filter(Boy.class_id == row.class_id).all():
-            if normalise_name(boy.boy_name) == wanted:
-                self.ensure_class(boy.class_id)
-                return boy
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=(
-                f"boy '{row.name}' is not in class '{row.class_name}' - "
-                "add him first, then re-upload this row."
-            ),
-        )
+        _, person = self._find_in_class(row, ("BOY",))
+        if person is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=(
+                    f"boy '{row.name}' is not in class '{row.class_name}' - "
+                    "add him first, then re-upload this row."
+                ),
+            )
+        return person
 
 
 # ================================================================= signup

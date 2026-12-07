@@ -1,15 +1,10 @@
-"""Team (فريق) - a named group of boys and servants inside one class.
-
-A team belongs to exactly one church and one class. The name only has to be
-unique inside that pair: two classes (or two churches) may both have a team
-called "فريق النور". Membership lives in the two link tables, never on this
-row, so a boy/servant can be added or removed without rewriting the team.
-"""
+"""Team (فريق) - a named group of boys and servants inside one class."""
 
 from sqlalchemy import (
     Column,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     String,
@@ -28,12 +23,19 @@ class Team(Base):
 
     __tablename__ = TABLE
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["class_id", "church_id"],
+            ["school_classes.id", "school_classes.church_id"],
+            name="fk_teams_class_church",
+            ondelete="RESTRICT",
+        ),
         UniqueConstraint(
             "church_id",
             "class_id",
             "team_name",
             name="uq_teams_church_id_class_id_team_name",
         ),
+        UniqueConstraint("id", "church_id", name="uq_teams_id_church"),
         Index("ix_teams_church_id_class_id", "church_id", "class_id"),
     )
 
@@ -44,35 +46,42 @@ class Team(Base):
         nullable=False,
         index=True,
     )
-    class_id = Column(
-        Integer,
-        ForeignKey("classes.id", ondelete="RESTRICT"),
-        nullable=False,
-        index=True,
-    )
+    class_id = Column(Integer, nullable=False, index=True)
     team_name = Column(String(100), nullable=False, index=True)
     created_at = Column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
-    # Relationships
-    church = relationship("Church")
-    class_ = relationship("SchoolClass", back_populates="teams")
-    members = relationship(
-        "TeamMember", back_populates="team", cascade="all, delete-orphan"
+    church = relationship("Church", viewonly=True)
+    class_ = relationship(
+        "SchoolClass",
+        back_populates="teams",
+        foreign_keys=[class_id],
+        primaryjoin="Team.class_id == SchoolClass.id",
     )
-    teachers = relationship(
-        "TeamTeacher", back_populates="team", cascade="all, delete-orphan"
+    assignments = relationship(
+        "TeamAssignment",
+        back_populates="team",
+        foreign_keys="TeamAssignment.team_id",
+        primaryjoin="Team.id == TeamAssignment.team_id",
+        cascade="all, delete-orphan",
     )
 
-    # Display helpers - response schemas read these without extra joins.
     @property
     def member_count(self) -> int:
-        return len(self.members)
+        return sum(
+            row.assignment.role.name == "BOY"
+            for row in self.assignments
+            if row.assignment is not None and row.assignment.role is not None
+        )
 
     @property
     def teacher_count(self) -> int:
-        return len(self.teachers)
+        return sum(
+            row.assignment.role.name in ("TEACHER", "ADMIN")
+            for row in self.assignments
+            if row.assignment is not None and row.assignment.role is not None
+        )
 
     @property
     def class_name(self) -> str | None:

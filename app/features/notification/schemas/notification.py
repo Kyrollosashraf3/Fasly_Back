@@ -39,7 +39,7 @@ class SendCreate(BaseModel):
     title: str = Field(..., min_length=3, max_length=120)
     body: str = Field(..., min_length=1, max_length=400)
     class_id: int | None = None
-    teacher_ids: list[int] | None = Field(None, max_length=200)
+    teacher_assignment_ids: list[int] | None = Field(None, max_length=200)
     link: str | None = Field(None, max_length=200)
 
 

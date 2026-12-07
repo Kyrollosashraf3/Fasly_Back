@@ -1,4 +1,4 @@
-"""read_excel.py - Read Excel sheets into Create models.
+"""read_excel.py - Read Excel / CSV sheets into plain import rows.
 
 Expected sheet: first row = header with the collection's column names.
 
@@ -12,15 +12,21 @@ Expected sheet: first row = header with the collection's column names.
     groups   : teacher_name | boy_name | class_name
     users    : phone | class_name | name | role
 
+The sheet headers are unchanged, but a boy / servant row no longer becomes a
+``BoyCreate`` / ``TeacherCreate``: it becomes a plain ``dict`` holding the
+``persons`` columns plus the assignment context (``class_id`` and, for a boy,
+``teacher_assignment_id``). The importing service creates the ``Person`` and
+its ``BOY`` / ``TEACHER`` assignment from it.
+
 - Fully empty rows are skipped.
-- Cell values are coerced (gender m/f, dates, bools).
+- Cell values are coerced (gender m/f, dates, bools, phones).
 - ``class_name`` is resolved to ``class_id`` through the caller's
   :meth:`~app.core.data.classes.ClassService.label_lookup`, so an import can
   only ever land in a class the login is allowed to write into.
 - ``teacher_name`` (boys sheet, optional) is resolved through the caller's
-  :func:`teacher_lookup`: the servant is filed as the boy's group owner, so
-  he can take the boy's attendance right away.
-- Returns (items, errors): valid models + per-row parse errors
+  :func:`teacher_lookup`: the servant's assignment is filed as the boy's group
+  owner, so he can take the boy's attendance right away.
+- Returns (items, errors): valid rows + per-row parse errors
   ``[{row, <name_key>, error}]`` so the caller can insert the good rows and
   report the bad ones instead of failing the whole file.
 """
@@ -28,17 +34,16 @@ Expected sheet: first row = header with the collection's column names.
 from datetime import date, datetime
 from io import BytesIO, StringIO
 from typing import Callable
-import csv
+import csv as csv_module
 import re
 
 from openpyxl import load_workbook
 from pydantic import ValidationError
 
 from app.config.logger import get_logger
+from app.core.data.common import normalise_phone
 from app.models.enums import FatherEnum, GenderEnum, RoleEnum, SkillEnum
-from app.features.boy.schemas.boy import BoyCreate
-from app.features.teacher.schemas.teacher import TeacherCreate
-from app.features.user.schemas.user import UserImportRow, normalise_phone
+from app.features.user.schemas.user import UserImportRow
 
 logger = get_logger(__name__)
 
@@ -70,6 +75,8 @@ TEACHER_HEADERS = [
     "address",
     "latitude",
     "longitude",
+    "father_name",
+    "skills",
     "class_name",
     "last_visit_date",
     "note",
@@ -131,6 +138,16 @@ def _str(value) -> str | None:
     return text or None
 
 
+def _phone(value) -> str | None:
+    """Phone cell -> normalised 01xxxxxxxxx (None when blank)."""
+    text = _str(value)
+    if text is None:
+        return None
+    if text.endswith(".0"):  # openpyxl hands numeric cells back as floats
+        text = text[:-2]
+    return normalise_phone(text) or None
+
+
 def _parse_float(value) -> float | None:
     """Coordinate cell -> float (None when blank)."""
     text = _str(value)
@@ -173,10 +190,7 @@ def _parse_skills(value) -> list[str] | None:
         key = part.strip()
         if not key:
             continue
-        if key in _SKILL_MAP:
-            skill = _SKILL_MAP[key]
-        else:
-            skill = SkillEnum.OTHER
+        skill = _SKILL_MAP.get(key, SkillEnum.OTHER)
         if skill.value not in out:
             out.append(skill.value)
     return out or None
@@ -233,82 +247,82 @@ def _parse_flag(value) -> bool:
     raise ValueError(f"bad issue_flag {value!r} (use true/false)")
 
 
-def teacher_lookup(rows) -> dict[tuple[int, str], int]:
-    """``(class_id, normalized servant name) -> teacher id``.
+def teacher_lookup(assignments) -> dict[tuple[int, str], int]:
+    """``(class_id, normalized servant name) -> teacher assignment id``.
 
-    Keyed by class because servant names only have to be unique *inside* a
-    class, and because a boy may only be filed under a servant of his own
-    class.
+    ``assignments`` are TEACHER / ADMIN ``UserAssignment`` rows (person
+    loaded). Keyed by class because servant names only have to be unique
+    *inside* a class, and because a boy may only be filed under a servant of
+    his own class.
     """
-    return {(t.class_id, _norm(t.teacher_name)): t.id for t in rows}
+    return {
+        (a.class_id, _norm(a.person.full_name)): a.id
+        for a in assignments
+        if a.class_id is not None and a.person is not None
+    }
+
+
+def _person_fields(row: dict, name: str) -> dict:
+    """The ``persons`` columns shared by a boy row and a servant row."""
+    return {
+        "full_name": name,
+        "birth_date": _parse_date(row.get("birth_date")),
+        "phone": _phone(row.get("phone")),
+        "phone_2": _phone(row.get("phone_2")),
+        "zone": _str(row.get("zone")),
+        "address": _str(row.get("address")),
+        "latitude": _parse_float(row.get("latitude")),
+        "longitude": _parse_float(row.get("longitude")),
+        "father_name": _parse_father(row.get("father_name")),
+        "skills": _parse_skills(row.get("skills")),
+        "last_visit_date": _parse_date(
+            row.get("last_visit_date"), field="last_visit_date"
+        ),
+        "note": _str(row.get("note")),
+    }
 
 
 def _row_to_boy(
     row: dict,
     classes: dict[str, int],
     teachers: dict[tuple[int, str], int] | None,
-) -> BoyCreate:
+) -> dict:
+    """A boy row -> ``persons`` fields + ``class_id`` + ``teacher_assignment_id``."""
     name = _str(row.get("boy_name"))
     if not name:
         raise ValueError("boy_name is required")
     class_id = _resolve_class(row.get("class_name"), classes)
     servant = _str(row.get("teacher_name"))
-    teacher_id = None
+    teacher_assignment_id = None
     if servant:
-        teacher_id = (teachers or {}).get((class_id, _norm(servant)))
-        if teacher_id is None:
-            known = sorted(
-                {n for (cid, n) in (teachers or {}) if cid == class_id}
-            )
+        teacher_assignment_id = (teachers or {}).get((class_id, _norm(servant)))
+        if teacher_assignment_id is None:
+            known = sorted({n for (cid, n) in (teachers or {}) if cid == class_id})
             raise ValueError(
                 f"unknown teacher_name {servant!r} in this class "
                 f"(known: {', '.join(known) or '-'})"
             )
-    return BoyCreate(
-        boy_name=name,
-        gender=_parse_gender(
+    return {
+        **_person_fields(row, name),
+        "gender": _parse_gender(
             row.get("gender") if row.get("gender") is not None else "m"
         ),
-        birth_date=_parse_date(row.get("birth_date")),
-        phone=_str(row.get("phone")),
-        phone_2=_str(row.get("phone_2")),
-        zone=_str(row.get("zone")),
-        address=_str(row.get("address")),
-        latitude=_parse_float(row.get("latitude")),
-        longitude=_parse_float(row.get("longitude")),
-        father_name=_parse_father(row.get("father_name")),
-        national_id=_str(row.get("national_id")),
-        skills=_parse_skills(row.get("skills")),
-        class_id=class_id,
-        teacher_id=teacher_id,
-        last_visit_date=_parse_date(
-            row.get("last_visit_date"), field="last_visit_date"
-        ),
-        note=_str(row.get("note")),
-        issue_flag=_parse_flag(row.get("issue_flag")),
-    )
+        "national_id": _str(row.get("national_id")),
+        "issue_flag": _parse_flag(row.get("issue_flag")),
+        "class_id": class_id,
+        "teacher_assignment_id": teacher_assignment_id,
+    }
 
 
-def _row_to_teacher(row: dict, classes: dict[str, int]) -> TeacherCreate:
+def _row_to_teacher(row: dict, classes: dict[str, int]) -> dict:
+    """A servant row -> ``persons`` fields + ``class_id``."""
     name = _str(row.get("teacher_name"))
     if not name:
         raise ValueError("teacher_name is required")
-    return TeacherCreate(
-        teacher_name=name,
-        phone=_str(row.get("phone")),
-        phone_2=_str(row.get("phone_2")),
-        zone=_str(row.get("zone")),
-        address=_str(row.get("address")),
-        latitude=_parse_float(row.get("latitude")),
-        longitude=_parse_float(row.get("longitude")),
-        father_name=_parse_father(row.get("father_name")),
-        skills=_parse_skills(row.get("skills")),
-        class_id=_resolve_class(row.get("class_name"), classes),
-        last_visit_date=_parse_date(
-            row.get("last_visit_date"), field="last_visit_date"
-        ),
-        note=_str(row.get("note")),
-    )
+    return {
+        **_person_fields(row, name),
+        "class_id": _resolve_class(row.get("class_name"), classes),
+    }
 
 
 def _is_blank(raw: tuple) -> bool:
@@ -325,7 +339,7 @@ def read_workbook(
     entity: str,
     csv: bool = False,
 ) -> tuple[list, list[dict]]:
-    """Parse a workbook (or a CSV) into models.
+    """Parse a workbook (or a CSV) into rows.
 
     Returns (items, errors). Raises ValueError if the file/header is invalid.
     """
@@ -359,10 +373,10 @@ def _csv_rows(data: bytes) -> list[tuple]:
     text = data.decode("utf-8-sig", errors="replace")
     sample = "\n".join(text.splitlines()[:5])
     try:
-        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t")
-    except csv.Error:
-        dialect = csv.excel
-    rows = [tuple(r) for r in csv.reader(StringIO(text), dialect)]
+        dialect = csv_module.Sniffer().sniff(sample, delimiters=",;\t")
+    except csv_module.Error:
+        dialect = csv_module.excel
+    rows = [tuple(r) for r in csv_module.reader(StringIO(text), dialect)]
     if not rows:
         raise ValueError("CSV file is empty")
     return rows
@@ -417,8 +431,8 @@ def read_boys_workbook(
     *,
     classes: dict[str, int],
     teachers: dict[tuple[int, str], int] | None = None,
-) -> tuple[list[BoyCreate], list[dict]]:
-    """Parse an .xlsx file (as bytes) into boys."""
+) -> tuple[list[dict], list[dict]]:
+    """Parse an .xlsx file (as bytes) into boy rows."""
     return read_workbook(
         data,
         headers=BOY_HEADERS,
@@ -431,8 +445,8 @@ def read_boys_workbook(
 
 def read_teachers_workbook(
     data: bytes, *, classes: dict[str, int]
-) -> tuple[list[TeacherCreate], list[dict]]:
-    """Parse an .xlsx file (as bytes) into servants."""
+) -> tuple[list[dict], list[dict]]:
+    """Parse an .xlsx file (as bytes) into servant rows."""
     return read_workbook(
         data,
         headers=TEACHER_HEADERS,
@@ -518,7 +532,7 @@ def _row_to_user(row: dict, classes: dict[str, int]) -> UserImportRow:
         class_id = _resolve_class(class_name, classes)
     try:
         return UserImportRow(
-            phone=normalise_phone(_str(row.get("phone")) or ""),
+            phone=_phone(row.get("phone")) or "",
             class_name=class_name,
             name=name,
             role=role,
@@ -541,7 +555,3 @@ def read_users_workbook(
         entity="users",
         csv=csv_file,
     )
-
-
-# Backwards-compatible alias (old constant name).
-HEADERS = BOY_HEADERS

@@ -1,22 +1,18 @@
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, func
+from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, UniqueConstraint, func
 from sqlalchemy.orm import relationship
 
 from app.db.database import Base
 
-TABLE = "classes"
+TABLE = "school_classes"
 
 
 class SchoolClass(Base):
-    """A class group for one academic year (e.g. "أولي ابتدائي", 2026/2027).
-
-    This is the single source of truth for "الفصل". Current references live in
-    ``teachers``/``boys``; a login (``users``) resolves its class through its
-    ``teacher_id`` or ``boy_id``. Historical records
-    (``attends``/``follow_ups``/``teacher_checks``) keep their own
-    ``class_id`` snapshot so old rows never change when boys are promoted.
-    """
+    """A class group for one academic year inside a church."""
 
     __tablename__ = TABLE
+    __table_args__ = (
+        UniqueConstraint("id", "church_id", name="uq_classes_id_church"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     church_id = Column(
@@ -32,16 +28,25 @@ class SchoolClass(Base):
     )
 
     # Relationships
-    church = relationship("Church")
-    teachers = relationship("Teacher", back_populates="class_")
-    boys = relationship("Boy", back_populates="class_")
+    church = relationship("Church", viewonly=True)
+    user_assignments = relationship(
+        "UserAssignment",
+        back_populates="class_",
+        foreign_keys="UserAssignment.class_id",
+        primaryjoin="SchoolClass.id == UserAssignment.class_id",
+    )
     attends = relationship("Attend", back_populates="class_")
     follow_ups = relationship("FollowUp", back_populates="class_")
     teacher_checks = relationship("TeacherCheck", back_populates="class_")
-    trips = relationship("Trip", back_populates="class_")
     tasks = relationship("Task", back_populates="class_")
     task_values = relationship("TaskValue", back_populates="class_")
     teams = relationship("Team", back_populates="class_")
+    trip_assignments = relationship(
+        "TripAssignment",
+        back_populates="class_",
+        foreign_keys="TripAssignment.class_id",
+        primaryjoin="SchoolClass.id == TripAssignment.class_id",
+    )
 
     def __repr__(self) -> str:
         return (

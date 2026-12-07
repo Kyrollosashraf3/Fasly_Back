@@ -1,4 +1,4 @@
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, UniqueConstraint, func
+from sqlalchemy import ForeignKeyConstraint, Column, DateTime, ForeignKey, Integer, UniqueConstraint, func
 from sqlalchemy.orm import relationship
 
 from app.db.database import Base
@@ -7,18 +7,25 @@ TABLE = "general_admin_classes"
 
 
 class GeneralAdminClass(Base):
-    """Which classes a stage amin (``role=general_admin``) is responsible for.
+    """Which classes a stage amin assignment is responsible for.
 
-    Keyed by ``teacher_id``, so the group belongs to the servant rather than to
-    the login - he keeps it when his phone or password changes. One row per
-    (servant, class), so two amins of one stage can hold different sets:
-    رابعة لسادسة for one, أولى وتانية for the other.
+    Keyed by the ``GENERAL_ADMIN`` assignment, so the scope belongs to the
+    person/role/class assignment rather than to a legacy servant row. One row
+    per (assignment, class).
     """
 
     __tablename__ = TABLE
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["teacher_assignment_id", "church_id"],
+            ["user_assigns.id", "user_assigns.church_id"],
+            name="fk_general_admin_classes_assignment_church",
+            ondelete="CASCADE",
+        ),
         UniqueConstraint(
-            "teacher_id", "class_id", name="uq_general_admin_classes_teacher_id_class_id"
+            "teacher_assignment_id",
+            "class_id",
+            name="uq_general_admin_classes_assignment_class",
         ),
     )
 
@@ -29,15 +36,10 @@ class GeneralAdminClass(Base):
         nullable=False,
         index=True,
     )
-    teacher_id = Column(
-        Integer,
-        ForeignKey("teachers.id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
+    teacher_assignment_id = Column(Integer, nullable=False, index=True)
     class_id = Column(
         Integer,
-        ForeignKey("classes.id", ondelete="CASCADE"),
+        ForeignKey("school_classes.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
@@ -48,9 +50,17 @@ class GeneralAdminClass(Base):
     )
 
     # Relationships
-    church = relationship("Church")
-    teacher = relationship("Teacher", back_populates="managed_classes")
+    church = relationship("Church", viewonly=True)
+    teacher_assignment = relationship(
+        "UserAssignment",
+        foreign_keys=[teacher_assignment_id],
+        primaryjoin="GeneralAdminClass.teacher_assignment_id == UserAssignment.id",
+    )
     class_ = relationship("SchoolClass")
 
     def __repr__(self) -> str:
-        return f"<GeneralAdminClass id={self.id} teacher_id={self.teacher_id} class_id={self.class_id}>"
+        return (
+            f"<GeneralAdminClass id={self.id} "
+            f"teacher_assignment_id={self.teacher_assignment_id} class_id={self.class_id}>"
+        )
+

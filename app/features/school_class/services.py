@@ -14,9 +14,8 @@ from app.core.data.common import (
     normalise_name,
     scope_church,
 )
-from app.features.boy.models.boy import Boy
+from app.features.user_assignment.models.user_assignment import UserAssignment
 from app.features.school_class.models.school_class import SchoolClass
-from app.features.teacher.models.teacher import Teacher
 from app.features.school_class.schemas.school_class import SchoolClassCreate, SchoolClassUpdate
 
 
@@ -69,18 +68,20 @@ class ClassService(BaseService):
     def delete(self, class_id: int) -> None:
         school_class = self.get(class_id)
         ensure_roles(self.user, *CLASS_KEEPERS)
-        # A class still holding servants or boys is refused by the RESTRICT
-        # foreign keys; this message says why before the driver does.
+        # A class still holding active assignments is refused; this message
+        # says why before the database does.
         occupied = (
-            self.db.query(Boy.id).filter(Boy.class_id == class_id).first()
-            or self.db.query(Teacher.id)
-            .filter(Teacher.class_id == class_id)
+            self.db.query(UserAssignment.id)
+            .filter(
+                UserAssignment.class_id == class_id,
+                UserAssignment.is_active.is_(True),
+            )
             .first()
         )
         if occupied is not None:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail="Move the class's servants and boys out first.",
+                detail="Move the class's assignments out first.",
             )
         self.db.delete(school_class)
         commit(self.db, f"Class delete id={class_id}")

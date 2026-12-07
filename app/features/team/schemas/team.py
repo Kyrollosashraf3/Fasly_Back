@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, field_validator
 from app.schemas.base import ORMResponse
 
 
+
 def _clean_team_name(value: object) -> object:
     if not isinstance(value, str):
         return value

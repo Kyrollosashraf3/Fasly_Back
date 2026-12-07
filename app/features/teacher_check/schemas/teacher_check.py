@@ -14,6 +14,7 @@ class TeacherCheckCreate(BaseModel):
     """
 
     teacher_id: int
+    teacher_assignment_id: int | None = None
     attend: bool = Field(..., description="Did he take the attendance?")
     prepare: bool = Field(..., description="Did he prepare the lesson?")
     liturgy: bool = Field(..., description="Did he attend the liturgy?")
@@ -43,6 +44,7 @@ class TeacherCheckUpdate(BaseModel):
 class TeacherCheckResponse(ORMResponse):
     id: int
     teacher_id: int
+    teacher_assignment_id: int | None = None
     class_id: int
     date: DateType
     attend: bool
@@ -59,6 +61,7 @@ class TeacherCheckItem(BaseModel):
     """One servant's answers inside a whole-class review."""
 
     teacher_id: int
+    teacher_assignment_id: int | None = None
     attend: bool
     prepare: bool
     liturgy: bool

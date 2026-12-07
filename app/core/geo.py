@@ -31,7 +31,7 @@ def nearest_neighbour(
     origin: tuple[float, float],
     points: list[tuple[int, float, float]],
 ) -> list[tuple[int, float, float]]:
-    """Order ``(boy_id, lat, lng)`` stops: closest to the current point first.
+    """Order ``(person_id, lat, lng)`` stops: closest to the current point first.
 
     Greedy on purpose - easy to read, deterministic, and good enough for a
     handful of houses in one church district.

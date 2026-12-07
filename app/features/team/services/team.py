@@ -10,9 +10,11 @@ from app.core.data.common import (
     apply_update,
     commit,
     ensure_manager,
+    ensure_my_class,
     ensure_staff,
     normalise_name,
     scope_classes,
+    target_church_id,
 )
 from app.features.team.models.team import Team
 from app.features.team.schemas.team import TeamCreate, TeamUpdate
@@ -30,7 +32,7 @@ class TeamService(BaseService):
     def list(self, class_id: int | None = None) -> list[Team]:
         query = self.query()
         if class_id is not None:
-            self.ensure_class(class_id)
+            ensure_my_class(self.db, self.user, class_id)
             query = query.filter(Team.class_id == class_id)
         return query.order_by(Team.team_name, Team.id).all()
 
@@ -45,9 +47,12 @@ class TeamService(BaseService):
 
     def create(self, data: TeamCreate) -> Team:
         ensure_manager(self.user)
-        self.ensure_class(data.class_id)
-        church_id = self.church_for(
-            getattr(data, "church_id", None), class_id=data.class_id
+        ensure_my_class(self.db, self.user, data.class_id)
+        church_id = target_church_id(
+            self.db,
+            self.user,
+            getattr(data, "church_id", None),
+            class_id=data.class_id,
         )
         self._ensure_name_free(data.team_name, data.class_id, church_id)
         team = Team(
@@ -65,15 +70,18 @@ class TeamService(BaseService):
 
         new_class_id = data.class_id if data.class_id is not None else team.class_id
         requested_church_id = getattr(data, "church_id", None)
+
         if new_class_id != team.class_id:
-            self.ensure_class(new_class_id)
+            ensure_my_class(self.db, self.user, new_class_id)
         new_church_id = (
-            self.church_for(requested_church_id, class_id=new_class_id)
+            target_church_id(
+                self.db, self.user, requested_church_id, class_id=new_class_id
+            )
             if requested_church_id is not None or new_class_id != team.class_id
             else team.church_id
         )
         if new_class_id != team.class_id or new_church_id != team.church_id:
-            if team.members or team.teachers:
+            if team.assignments:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="Move the team's boys and servants out first.",
@@ -83,7 +91,9 @@ class TeamService(BaseService):
         self._ensure_name_free(
             new_name, new_class_id, new_church_id, exclude_id=team.id
         )
-        apply_update(team, data, skip=("church_id",), strip=("team_name",))
+        apply_update(
+            team, data, skip=("church_id", "class_id"), strip=("team_name",)
+        )
         team.class_id = new_class_id
         team.church_id = new_church_id
         commit(self.db, f"Team update id={team_id}")

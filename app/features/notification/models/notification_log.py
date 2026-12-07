@@ -56,7 +56,7 @@ class NotificationLog(Base):
 
     class_id = Column(
         Integer,
-        ForeignKey("classes.id", ondelete="SET NULL"),
+        ForeignKey("school_classes.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
     )

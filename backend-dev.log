@@ -1,0 +1,723 @@
+INFO:     Will watch for changes in these directories: ['E:\\AI_projects\\Fasly\\back_fasly']
+INFO:     Uvicorn running on http://127.0.0.1:9001 (Press CTRL+C to quit)
+INFO:     Started reloader process [16676] using WatchFiles
+2026-12-07 15:45:05 - app.db.database - INFO - Creating SQLAlchemy engine for the configured database
+2026-12-07 15:45:05 - app.core.app - INFO - Fasly - Sunday School API v1.0.0 initialized (25 routes)
+INFO:     Started server process [12724]
+INFO:     Waiting for application startup.
+2026-12-07 15:45:05 - app.core.app - INFO - Starting Fasly - Sunday School API v1.0.0 ...
+2026-12-07 15:45:05 - app.db.database - INFO - Database tables ready: attends, churches, follow_ups, groups, notification_inbox, notification_logs, persons, push_devices, roles, school_classes, subscriptions, task_values, tasks, teacher_checks, team_assignments, teams, trip_assigns, trip_attendances, trips, user_assigns, users
+2026-12-07 15:45:06 - app.core.app - INFO - Startup complete - ready to serve
+2026-12-07 15:45:06 - app.core.notifications.jobs - INFO - push reminders running (Africa/Cairo): follow-up 15:00, birthday 9:00, wednesday 10:00
+INFO:     Application startup complete.
+2026-12-07 15:45:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:12115 - "GET /docs HTTP/1.1" 200 OK
+2026-12-07 15:45:33 - app.core.auth.security - DEBUG - Access token created for subject=5
+INFO:     127.0.0.1:12288 - "POST /auth/login HTTP/1.1" 200 OK
+2026-12-07 15:45:33 - app.core.middleware - INFO - POST /auth/login -> 200 (260ms)
+INFO:     127.0.0.1:12321 - "GET /auth/me HTTP/1.1" 200 OK
+2026-12-07 15:45:38 - app.core.middleware - INFO - GET /auth/me -> 200 (13ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:12323 - "GET /classes?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:45:38 - app.core.middleware - INFO - GET /classes -> 200 (12ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:12325 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:45:38 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (189ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:12339 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:45:38 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (9ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:12329 - "GET /notifications/status?assignment_id=6 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12333 - "GET /churches?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:45:38 - app.core.middleware - INFO - GET /notifications/status -> 200 (181ms) | user=01221010000 (id=5)
+2026-12-07 15:45:38 - app.core.middleware - INFO - GET /churches -> 200 (182ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:12342 - "GET /notifications/status?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:45:38 - app.core.middleware - INFO - GET /notifications/status -> 200 (14ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:12332 - "GET /dashboard/my-performance?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:45:38 - app.core.middleware - INFO - GET /dashboard/my-performance -> 200 (210ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:12346 - "GET /dashboard/my-performance?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:45:38 - app.core.middleware - INFO - GET /dashboard/my-performance -> 200 (45ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:12384 - "GET /groups?class_id=1&assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:45:46 - app.core.middleware - INFO - GET /groups -> 200 (59ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:12387 - "GET /groups?class_id=1&assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:45:46 - app.core.middleware - INFO - GET /groups -> 200 (32ms) | user=01221010000 (id=5)
+2026-12-07 15:46:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:12519 - "GET /tasks/2?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:46:12 - app.core.middleware - INFO - GET /tasks/2 -> 200 (16ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:12522 - "GET /tasks/2?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:46:12 - app.core.middleware - INFO - GET /tasks/2 -> 200 (13ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:12636 - "GET /classes?assignment_id=6 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12632 - "GET /user-assignments?assignment_id=6 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12627 - "GET /persons?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:46:34 - app.core.middleware - INFO - GET /classes -> 200 (30ms) | user=01221010000 (id=5)
+2026-12-07 15:46:34 - app.core.middleware - INFO - GET /user-assignments -> 200 (34ms) | user=01221010000 (id=5)
+2026-12-07 15:46:34 - app.core.middleware - INFO - GET /persons -> 200 (36ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:12635 - "GET /task-values?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:46:34 - app.core.middleware - INFO - GET /task-values -> 200 (41ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:12641 - "GET /task-values?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:46:34 - app.core.middleware - INFO - GET /task-values -> 200 (15ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:12637 - "GET /groups?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:46:34 - app.core.middleware - INFO - GET /groups -> 200 (96ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:12666 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:46:39 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (6ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:12799 - "GET /task-values?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:46:59 - app.core.middleware - INFO - GET /task-values -> 200 (22ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:12802 - "GET /task-values?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:46:59 - app.core.middleware - INFO - GET /task-values -> 200 (9ms) | user=01221010000 (id=5)
+2026-12-07 15:47:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:13032 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:47:39 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (12ms) | user=01221010000 (id=5)
+2026-12-07 15:48:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:13308 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:48:39 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (6ms) | user=01221010000 (id=5)
+2026-12-07 15:49:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:13568 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:49:39 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (7ms) | user=01221010000 (id=5)
+2026-12-07 15:50:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:13826 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:50:39 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (6ms) | user=01221010000 (id=5)
+2026-12-07 15:51:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:14093 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:51:39 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (6ms) | user=01221010000 (id=5)
+2026-12-07 15:52:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+2026-12-07 15:53:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:14476 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:53:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (9ms) | user=01221010000 (id=5)
+2026-12-07 15:54:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:14739 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:54:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (9ms) | user=01221010000 (id=5)
+2026-12-07 15:55:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:2040 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:55:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (8ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:2296 - "GET /teams?class_id=1&assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:55:46 - app.core.middleware - INFO - GET /teams -> 200 (24ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:2303 - "GET /teams?class_id=1&assignment_id=6 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2312 - "GET /persons?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:55:46 - app.core.middleware - INFO - GET /teams -> 200 (53ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:2316 - "GET /user-assignments?assignment_id=6 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2310 - "GET /team-members?team_id=2&assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:55:46 - app.core.middleware - INFO - GET /user-assignments -> 200 (48ms) | user=01221010000 (id=5)
+2026-12-07 15:55:46 - app.core.middleware - INFO - GET /persons -> 200 (53ms) | user=01221010000 (id=5)
+2026-12-07 15:55:46 - app.core.middleware - INFO - GET /team-members -> 200 (60ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:2319 - "GET /groups?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:55:46 - app.core.middleware - INFO - GET /groups -> 200 (60ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:2323 - "GET /team-members?team_id=2&assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:55:46 - app.core.middleware - INFO - GET /team-members -> 200 (18ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:2318 - "GET /classes?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:55:46 - app.core.middleware - INFO - GET /classes -> 200 (76ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:2330 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:55:47 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (6ms) | user=01221010000 (id=5)
+2026-12-07 15:56:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:2888 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:56:48 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (6ms) | user=01221010000 (id=5)
+2026-12-07 15:57:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:3424 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:57:49 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (6ms) | user=01221010000 (id=5)
+2026-12-07 15:58:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:3700 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:58:50 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (7ms) | user=01221010000 (id=5)
+2026-12-07 15:59:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:3974 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 15:59:51 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (6ms) | user=01221010000 (id=5)
+2026-12-07 16:00:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:4259 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:00:52 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (7ms) | user=01221010000 (id=5)
+2026-12-07 16:01:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:4534 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:01:53 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (8ms) | user=01221010000 (id=5)
+2026-12-07 16:02:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:4803 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:02:54 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (8ms) | user=01221010000 (id=5)
+2026-12-07 16:03:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:5098 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:03:55 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (10ms) | user=01221010000 (id=5)
+2026-12-07 16:04:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:5358 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:04:56 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (10ms) | user=01221010000 (id=5)
+2026-12-07 16:05:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:5617 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:05:57 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (9ms) | user=01221010000 (id=5)
+2026-12-07 16:06:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:5909 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:06:58 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (10ms) | user=01221010000 (id=5)
+2026-12-07 16:07:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:6192 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:07:59 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (10ms) | user=01221010000 (id=5)
+2026-12-07 16:08:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:6455 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:09:00 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (7ms) | user=01221010000 (id=5)
+2026-12-07 16:09:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:6779 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:10:01 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (6ms) | user=01221010000 (id=5)
+2026-12-07 16:10:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:7030 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:11:02 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (7ms) | user=01221010000 (id=5)
+2026-12-07 16:11:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:7296 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:12:03 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (6ms) | user=01221010000 (id=5)
+2026-12-07 16:12:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:7552 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:13:04 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (7ms) | user=01221010000 (id=5)
+2026-12-07 16:13:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:7827 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:14:05 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (6ms) | user=01221010000 (id=5)
+2026-12-07 16:14:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:8091 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:15:06 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (6ms) | user=01221010000 (id=5)
+2026-12-07 16:15:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+2026-12-07 16:16:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:8352 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:16:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (13ms) | user=01221010000 (id=5)
+2026-12-07 16:17:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:8641 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:17:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (14ms) | user=01221010000 (id=5)
+2026-12-07 16:18:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:8899 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:18:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (11ms) | user=01221010000 (id=5)
+2026-12-07 16:19:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:9156 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:19:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (10ms) | user=01221010000 (id=5)
+2026-12-07 16:20:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:9421 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:20:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (10ms) | user=01221010000 (id=5)
+2026-12-07 16:21:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:9677 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:21:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (8ms) | user=01221010000 (id=5)
+2026-12-07 16:22:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:9932 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:22:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (8ms) | user=01221010000 (id=5)
+2026-12-07 16:23:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:10182 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:23:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (10ms) | user=01221010000 (id=5)
+2026-12-07 16:24:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:10447 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:24:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (9ms) | user=01221010000 (id=5)
+2026-12-07 16:25:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:10722 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:25:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (9ms) | user=01221010000 (id=5)
+2026-12-07 16:26:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:10987 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:26:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (9ms) | user=01221010000 (id=5)
+2026-12-07 16:27:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:11265 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:27:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (13ms) | user=01221010000 (id=5)
+2026-12-07 16:28:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:11554 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:28:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (12ms) | user=01221010000 (id=5)
+2026-12-07 16:29:06 - app.core.notifications.jobs - ERROR - scheduled notifications failed
+Traceback (most recent call last):
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 415, in run_due_jobs
+    _follow_up_reminder(db, now)
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 242, in _follow_up_reminder
+    users_by_class = _audience_users(db)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "E:\AI_projects\Fasly\back_fasly\app\core\notifications\jobs.py", line 116, in _audience_users
+    db.query(User, Teacher.class_id)
+                   ^^^^^^^
+NameError: name 'Teacher' is not defined
+INFO:     127.0.0.1:11816 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:29:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (13ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:12087 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:30:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (9ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:12393 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:31:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (10ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:12666 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:32:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (9ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:12931 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:33:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (14ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:13189 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:34:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (12ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:13457 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:35:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (13ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:13740 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:36:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (12ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:14009 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:37:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (11ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:14335 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:38:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (9ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:14638 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:39:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (10ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:14904 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:40:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (9ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:1689 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:41:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (9ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:1962 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:42:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (10ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:2222 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:43:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (12ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:2507 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:44:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (11ms) | user=01221010000 (id=5)
+INFO:     127.0.0.1:2789 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 200 OK
+2026-12-07 16:45:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 200 (10ms) | user=01221010000 (id=5)
+2026-12-07 16:46:07 - app.core.auth.deps - WARNING - Invalid or expired token presented
+INFO:     127.0.0.1:3092 - "GET /notifications/inbox/unread?assignment_id=6 HTTP/1.1" 401 Unauthorized
+2026-12-07 16:46:07 - app.core.middleware - INFO - GET /notifications/inbox/unread -> 401 (3ms)
+INFO:     127.0.0.1:6127 - "GET /docs HTTP/1.1" 200 OK
+2026-12-07 16:56:45 - app.core.auth.deps - WARNING - Invalid or expired token presented
+INFO:     127.0.0.1:6192 - "GET /auth/me HTTP/1.1" 401 Unauthorized
+2026-12-07 16:56:45 - app.core.middleware - INFO - GET /auth/me -> 401 (2ms)
+2026-12-07 16:56:45 - app.core.auth.deps - WARNING - Invalid or expired token presented
+INFO:     127.0.0.1:6194 - "GET /auth/me HTTP/1.1" 401 Unauthorized
+2026-12-07 16:56:45 - app.core.middleware - INFO - GET /auth/me -> 401 (2ms)
+2026-12-07 16:56:57 - app.core.auth.security - DEBUG - Access token created for subject=1
+INFO:     127.0.0.1:6250 - "POST /auth/login HTTP/1.1" 200 OK
+2026-12-07 16:56:57 - app.core.middleware - INFO - POST /auth/login -> 200 (231ms)
+INFO:     127.0.0.1:6255 - "GET /auth/me HTTP/1.1" 200 OK
+2026-12-07 16:56:57 - app.core.middleware - INFO - GET /auth/me -> 200 (6ms) | user=01281875199 (id=1)
+2026-12-07 16:57:03 - app.core.auth.security - DEBUG - Access token created for subject=1
+INFO:     127.0.0.1:6288 - "POST /auth/login HTTP/1.1" 200 OK
+2026-12-07 16:57:03 - app.core.middleware - INFO - POST /auth/login -> 200 (229ms)
+INFO:     127.0.0.1:6291 - "GET /auth/me HTTP/1.1" 200 OK
+2026-12-07 16:57:03 - app.core.middleware - INFO - GET /auth/me -> 200 (5ms) | user=01281875199 (id=1)
+2026-12-07 16:57:11 - app.core.auth.security - DEBUG - Access token created for subject=1
+INFO:     127.0.0.1:6335 - "POST /auth/login HTTP/1.1" 200 OK
+2026-12-07 16:57:11 - app.core.middleware - INFO - POST /auth/login -> 200 (228ms)
+INFO:     127.0.0.1:6338 - "GET /auth/me HTTP/1.1" 200 OK
+2026-12-07 16:57:11 - app.core.middleware - INFO - GET /auth/me -> 200 (4ms) | user=01281875199 (id=1)
+2026-12-07 17:00:55 - app.core.auth.security - DEBUG - Access token created for subject=1
+INFO:     127.0.0.1:8409 - "POST /auth/login HTTP/1.1" 200 OK
+2026-12-07 17:00:55 - app.core.middleware - INFO - POST /auth/login -> 200 (228ms)
+INFO:     127.0.0.1:8412 - "GET /auth/me HTTP/1.1" 200 OK
+2026-12-07 17:00:55 - app.core.middleware - INFO - GET /auth/me -> 200 (6ms) | user=01281875199 (id=1)
+INFO:     127.0.0.1:8467 - "POST /auth/login HTTP/1.1" 401 Unauthorized
+2026-12-07 17:01:02 - app.core.middleware - INFO - POST /auth/login -> 401 (5ms)
+INFO:     127.0.0.1:8491 - "POST /auth/login HTTP/1.1" 401 Unauthorized
+2026-12-07 17:01:04 - app.core.middleware - INFO - POST /auth/login -> 401 (5ms)
+INFO:     127.0.0.1:8628 - "POST /auth/login HTTP/1.1" 401 Unauthorized
+2026-12-07 17:01:20 - app.core.middleware - INFO - POST /auth/login -> 401 (5ms)

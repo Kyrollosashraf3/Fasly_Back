@@ -6,8 +6,6 @@ Only the public half ever reaches a browser.
 
 import base64
 
-from cryptography.hazmat.primitives.serialization import load_pem_private_key
-
 from app.config import settings
 
 
@@ -33,6 +31,17 @@ def vapid_private_key() -> str:
     raw = (settings.VAPID_PRIVATE_KEY or "").replace("\\n", "\n")
     if "-----BEGIN" not in raw:
         return raw.strip()
+
+    # ``cryptography`` is only needed to unwrap a PEM key. Push is optional in
+    # deployments that do not enable notifications, so the import is lazy:
+    # the API must start (and every other feature must work) without it.
+    try:
+        from cryptography.hazmat.primitives.serialization import load_pem_private_key
+    except ImportError as exc:  # pragma: no cover - depends on the deployment
+        raise RuntimeError(
+            "Web push is configured with a PEM key, but the 'cryptography' "
+            "package is not installed."
+        ) from exc
 
     key = load_pem_private_key(raw.encode(), password=None)
     scalar = key.private_numbers().private_value.to_bytes(32, "big")

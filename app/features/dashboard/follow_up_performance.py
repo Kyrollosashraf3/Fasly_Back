@@ -10,6 +10,8 @@ the church service year):
     * how is each servant doing - did he log his group's follow-ups?
     * a ranked list of boys, each with a glimpse of his follow-up history.
 
+Everything is keyed by the ``user_assigns`` row: a "boy" is a BOY assignment
+and a "servant" a TEACHER/ADMIN one, exactly as the rest of the app names them.
 ``follow_ups.class_id`` is a *historical snapshot*, so a boy counts for the
 class he was recorded in even after a promotion. ``groups`` is the only
 servant <-> boy link, and it gives every boy his responsible servant.
@@ -20,13 +22,19 @@ aggregation is pure arithmetic over the loaded rows (hundreds of boys).
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date, timedelta
 
 from fastapi import HTTPException
+from sqlalchemy.orm import joinedload
 
 from app.features.dashboard.services import _season_start
 from app.core.data.base import BaseService
 from app.core.data.common import (
+    SERVANT_ASSIGNMENT_ROLES,
+    annotate_follow_ups,
+    group_boy_ids_for_teacher,
+    group_owner_map,
     my_class_ids,
     scope_boys,
     scope_checks,
@@ -34,13 +42,14 @@ from app.core.data.common import (
     scope_follow_ups,
     scope_teachers,
 )
-from app.features.boy.models.boy import Boy
+
 from app.models.enums import RoleEnum
 from app.features.follow_up.models.follow_up import FollowUp
-from app.features.group.models.group import Group
+from app.features.person.models.person import Person
+from app.features.role.models.role import Role
 from app.features.school_class.models.school_class import SchoolClass
-from app.features.teacher.models.teacher import Teacher
 from app.features.teacher_check.models.teacher_check import TeacherCheck
+from app.features.user_assignment.models.user_assignment import UserAssignment
 
 #: The period windows the module offers (mirrors the query pattern).
 PERIODS = ("week", "month", "season", "all")
@@ -70,6 +79,33 @@ def _unique_follow_ups(rows: list[FollowUp]) -> list[FollowUp]:
         seen.add(row.id)
         out.append(row)
     return out
+
+
+@dataclass(frozen=True)
+class _Member:
+    """A boy or a servant as the arithmetic below sees him.
+
+    ``id`` is the assignment id; the personal columns come from ``persons``.
+    """
+
+    id: int
+    person_id: int
+    class_id: int | None
+    name: str
+    phone: str | None
+    phone_2: str | None
+
+    @classmethod
+    def of(cls, assignment: UserAssignment) -> "_Member":
+        person: Person | None = assignment.person
+        return cls(
+            id=assignment.id,
+            person_id=assignment.person_id,
+            class_id=assignment.class_id,
+            name=(person.full_name if person is not None else "") or "",
+            phone=person.phone if person is not None else None,
+            phone_2=person.phone_2 if person is not None else None,
+        )
 
 
 class FollowUpPerformanceService(BaseService):
@@ -119,25 +155,66 @@ class FollowUpPerformanceService(BaseService):
             return _season_start(), today
         return None, None
 
-    def _servants(self, class_set: set[int], teacher_id: int | None) -> list[Teacher]:
-        """Servants in scope (a servant: only himself)."""
-        if self.user.role == RoleEnum.USER:
+    def _is_boy(self) -> bool:
+        return self.user.role == RoleEnum.USER
+
+    def _my_teacher_assignment_ids(self) -> set[int]:
+        """The servant assignments this login holds (empty for a boy)."""
+        if self.user.person_id is None or self._is_boy():
+            return set()
+        return {
+            row.id
+            for row in self.db.query(UserAssignment)
+            .join(Role, Role.id == UserAssignment.role_id)
+            .filter(
+                UserAssignment.person_id == self.user.person_id,
+                UserAssignment.is_active.is_(True),
+                Role.name.in_(SERVANT_ASSIGNMENT_ROLES),
+            )
+            .all()
+        }
+
+    def _servants(
+        self, class_set: set[int], teacher_id: int | None
+    ) -> list[_Member]:
+        """Servants in scope (a servant login: only himself)."""
+        if self._is_boy():
             return []
         try:
-            query = scope_teachers(self.db, self.db.query(Teacher), self.user)
+            query = scope_teachers(
+                self.db,
+                self.db.query(UserAssignment).options(
+                    joinedload(UserAssignment.person)
+                ),
+                self.user,
+            )
         except HTTPException:
             return []
-        servants = [t for t in query.all() if t.class_id in class_set]
+        servants = [
+            _Member.of(a)
+            for a in query.all()
+            if a.class_id in class_set and a.person is not None
+        ]
         if teacher_id is not None:
-            servants = [t for t in servants if t.id == teacher_id]
+            servants = [s for s in servants if s.id == teacher_id]
         return servants
 
     def _boys(
         self, class_set: set[int], teacher_id: int | None, boy_id: int | None
-    ) -> list[Boy]:
+    ) -> list[_Member]:
         """Boys in scope - narrowed to one servant's group / one boy."""
-        query = scope_boys(self.db, self.db.query(Boy), Boy, self.user, Boy.id)
-        boys = [b for b in query.all() if b.class_id in class_set]
+        query = scope_boys(
+            self.db,
+            self.db.query(UserAssignment).options(
+                joinedload(UserAssignment.person)
+            ),
+            self.user,
+        )
+        boys = [
+            _Member.of(a)
+            for a in query.all()
+            if a.class_id in class_set and a.person is not None
+        ]
         if teacher_id is not None:
             group_boy_ids = self._group_boy_ids(teacher_id)
             boys = [b for b in boys if b.id in group_boy_ids]
@@ -146,36 +223,38 @@ class FollowUpPerformanceService(BaseService):
         return boys
 
     def _group_map(self, class_set: set[int]) -> dict[int, int]:
-        """``boy_id -> responsible teacher_id`` for the classes in scope."""
-        rows = (
-            self.db.query(Group.boy_id, Group.teacher_id)
-            .join(Teacher, Group.teacher_id == Teacher.id)
-            .filter(Teacher.class_id.in_(class_set))
-            .all()
-        )
-        return {boy_id: teacher_id for boy_id, teacher_id in rows}
+        """``boy assignment id -> responsible servant assignment id``.
+
+        The map is read whole (one small query); ``class_set`` only decides
+        which boys are looked up in it.
+        """
+        return group_owner_map(self.db)
 
     def _group_servant_names(self, class_set: set[int]) -> dict[int, str]:
-        """``teacher_id -> name`` for every group owner in scope.
+        """``servant assignment id -> name`` for every servant in the classes.
 
         The outside-group card names the boy's *responsible* servant, who may
         be another servant than the one whose card is open, so the names are
         read for the whole class rather than only the current servant.
         """
-        return {
-            teacher.id: teacher.teacher_name
-            for teacher in self.db.query(Teacher)
-            .filter(Teacher.class_id.in_(class_set))
+        rows = (
+            self.db.query(UserAssignment)
+            .join(Role, Role.id == UserAssignment.role_id)
+            .options(joinedload(UserAssignment.person))
+            .filter(
+                UserAssignment.class_id.in_(class_set),
+                Role.name.in_(SERVANT_ASSIGNMENT_ROLES),
+            )
             .all()
+        )
+        return {
+            row.id: row.person.full_name
+            for row in rows
+            if row.person is not None
         }
 
     def _group_boy_ids(self, teacher_id: int) -> set[int]:
-        return {
-            row[0]
-            for row in self.db.query(Group.boy_id).filter(
-                Group.teacher_id == teacher_id
-            )
-        }
+        return group_boy_ids_for_teacher(self.db, teacher_id)
 
     def _follow_ups(
         self,
@@ -185,21 +264,21 @@ class FollowUpPerformanceService(BaseService):
         teacher_id: int | None,
     ) -> list[FollowUp]:
         """Follow-up rows in scope, inside the period (a boy never gets here)."""
-        if self.user.role == RoleEnum.USER:
+        if self._is_boy():
             return []
         try:
             query = scope_follow_ups(self.db, self.db.query(FollowUp), self.user)
         except HTTPException:
             return []
         rows = []
-        for f in query.all():
+        for f in annotate_follow_ups(self.db, query.all()):
             if f.class_id not in class_set or f.action_date is None:
                 continue
             if period_from is not None and f.action_date < period_from:
                 continue
             if period_to is not None and f.action_date > period_to:
                 continue
-            if teacher_id is not None and f.teacher_id != teacher_id:
+            if teacher_id is not None and f.teacher_assignment_id != teacher_id:
                 continue
             rows.append(f)
         return rows
@@ -212,7 +291,7 @@ class FollowUpPerformanceService(BaseService):
         teacher_id: int | None,
     ) -> list[TeacherCheck]:
         """Servant review rows in scope, inside the period (a boy never gets here)."""
-        if self.user.role == RoleEnum.USER:
+        if self._is_boy():
             return []
         try:
             query = scope_checks(self.db, self.db.query(TeacherCheck), self.user)
@@ -226,7 +305,7 @@ class FollowUpPerformanceService(BaseService):
                 continue
             if period_to is not None and r.date > period_to:
                 continue
-            if teacher_id is not None and r.teacher_id != teacher_id:
+            if teacher_id is not None and r.teacher_assignment_id != teacher_id:
                 continue
             rows.append(r)
         return rows
@@ -249,12 +328,13 @@ class FollowUpPerformanceService(BaseService):
 
         # A servant only ever sees his own group and the follow-ups he logged.
         if self.user.role == RoleEnum.TEACHER:
-            teacher_id = self.user.teacher_id
+            mine = self._my_teacher_assignment_ids()
+            teacher_id = teacher_id if teacher_id in mine else next(iter(mine), -1)
 
         boys = self._boys(class_set, teacher_id, boy_id)
         boys_by_id = {b.id: b for b in boys}
         servants = self._servants(class_set, teacher_id)
-        servant_names = {t.id: t.teacher_name for t in servants}
+        servant_names = {s.id: s.name for s in servants}
         group_map = self._group_map(class_set)
         group_servant_names = self._group_servant_names(class_set)
         follow_ups = _unique_follow_ups(
@@ -264,7 +344,7 @@ class FollowUpPerformanceService(BaseService):
 
         by_boy: dict[int, list[FollowUp]] = {}
         for f in follow_ups:
-            by_boy.setdefault(f.boy_id, []).append(f)
+            by_boy.setdefault(f.boy_assignment_id, []).append(f)
 
         ranking = self._ranking(boys, by_boy, group_map, servant_names, labels)
         followed = sum(1 for row in ranking if row["followed"])
@@ -303,7 +383,7 @@ class FollowUpPerformanceService(BaseService):
                 "teacher_id": teacher_id,
                 "teacher_name": servant_names.get(teacher_id) if teacher_id else None,
                 "boy_id": boy_id,
-                "boy_name": boys_by_id[boy_id].boy_name if boy_id in boys_by_id else None,
+                "boy_name": boys_by_id[boy_id].name if boy_id in boys_by_id else None,
             },
             "totals": totals,
             "by_class": self._by_class(classes, boys, by_boy, follow_ups, labels),
@@ -315,7 +395,7 @@ class FollowUpPerformanceService(BaseService):
     # ------------------------------------------------------- needs attention
     @staticmethod
     def _needs_attention(
-        servants: list[Teacher],
+        servants: list[_Member],
         checks: list[TeacherCheck],
         labels: dict[int, str],
     ) -> list[dict]:
@@ -326,7 +406,9 @@ class FollowUpPerformanceService(BaseService):
         """
         agg: dict[int, dict] = {}
         for r in checks:
-            row = agg.setdefault(r.teacher_id, {"score": 0, "checks": 0, "last": None})
+            row = agg.setdefault(
+                r.teacher_assignment_id, {"score": 0, "checks": 0, "last": None}
+            )
             row["checks"] += 1
             row["score"] += sum(1 for flag in SERVANT_FLAGS if getattr(r, flag))
             if row["last"] is None or r.date > row["last"]:
@@ -339,7 +421,7 @@ class FollowUpPerformanceService(BaseService):
                 rows.append(
                     {
                         "teacher_id": t.id,
-                        "teacher_name": t.teacher_name,
+                        "teacher_name": t.name,
                         "class_id": t.class_id,
                         "class_name": labels.get(t.class_id, ""),
                         "phone": t.phone,
@@ -358,7 +440,7 @@ class FollowUpPerformanceService(BaseService):
             rows.append(
                 {
                     "teacher_id": t.id,
-                    "teacher_name": t.teacher_name,
+                    "teacher_name": t.name,
                     "class_id": t.class_id,
                     "class_name": labels.get(t.class_id, ""),
                     "phone": t.phone,
@@ -378,7 +460,7 @@ class FollowUpPerformanceService(BaseService):
     # -------------------------------------------------------------- rollups
     @staticmethod
     def _ranking(
-        boys: list[Boy],
+        boys: list[_Member],
         by_boy: dict[int, list[FollowUp]],
         group_map: dict[int, int],
         servant_names: dict[int, str],
@@ -394,7 +476,7 @@ class FollowUpPerformanceService(BaseService):
             rows.append(
                 {
                     "boy_id": b.id,
-                    "boy_name": b.boy_name,
+                    "boy_name": b.name,
                     "class_id": b.class_id,
                     "class_name": labels.get(b.class_id, ""),
                     "servant_id": owner_id,
@@ -407,8 +489,10 @@ class FollowUpPerformanceService(BaseService):
                     "last_date": _iso(last.action_date) if last else None,
                     "last_status": last.status.value if last and last.status else None,
                     "last_note": last.note if last else None,
-                    "last_by_id": last.teacher_id if last else None,
-                    "last_by_name": servant_names.get(last.teacher_id, "—")
+                    "last_by_id": last.teacher_assignment_id if last else None,
+                    "last_by_name": servant_names.get(
+                        last.teacher_assignment_id, "—"
+                    )
                     if last
                     else None,
                     "history": [
@@ -416,8 +500,10 @@ class FollowUpPerformanceService(BaseService):
                             "id": r.id,
                             "date": _iso(r.action_date),
                             "status": r.status.value if r.status else None,
-                            "teacher_id": r.teacher_id,
-                            "teacher_name": servant_names.get(r.teacher_id, "—"),
+                            "teacher_id": r.teacher_assignment_id,
+                            "teacher_name": servant_names.get(
+                                r.teacher_assignment_id, "—"
+                            ),
                             "note": r.note,
                         }
                         for r in ordered[:6]
@@ -429,8 +515,8 @@ class FollowUpPerformanceService(BaseService):
 
     @staticmethod
     def _servants_report(
-        servants: list[Teacher],
-        boys_by_id: dict[int, Boy],
+        servants: list[_Member],
+        boys_by_id: dict[int, _Member],
         group_map: dict[int, int],
         follow_ups: list[FollowUp],
         labels: dict[int, str],
@@ -447,7 +533,7 @@ class FollowUpPerformanceService(BaseService):
         """
         logged_by: dict[int, list[FollowUp]] = {}
         for f in follow_ups:
-            logged_by.setdefault(f.teacher_id, []).append(f)
+            logged_by.setdefault(f.teacher_assignment_id, []).append(f)
 
         rows = []
         for t in servants:
@@ -457,7 +543,11 @@ class FollowUpPerformanceService(BaseService):
                 if teacher_id == t.id and boy_id in boys_by_id
             }
             logged = logged_by.get(t.id, [])
-            logged_ids = {f.boy_id for f in logged if f.boy_id in boys_by_id}
+            logged_ids = {
+                f.boy_assignment_id
+                for f in logged
+                if f.boy_assignment_id in boys_by_id
+            }
             inside_ids = logged_ids & group_ids
             outside_ids = logged_ids - group_ids
             covered = len(inside_ids)
@@ -465,12 +555,12 @@ class FollowUpPerformanceService(BaseService):
             # history is narrowed to the rows he logged himself.
             logged_by_boy: dict[int, list[FollowUp]] = {}
             for f in logged:
-                logged_by_boy.setdefault(f.boy_id, []).append(f)
+                logged_by_boy.setdefault(f.boy_assignment_id, []).append(f)
             last = max((f.action_date for f in logged), default=None)
             rows.append(
                 {
                     "teacher_id": t.id,
-                    "teacher_name": t.teacher_name,
+                    "teacher_name": t.name,
                     "class_id": t.class_id,
                     "class_name": labels.get(t.class_id, ""),
                     "phone": t.phone,
@@ -510,7 +600,7 @@ class FollowUpPerformanceService(BaseService):
     @staticmethod
     def _servant_boy_rows(
         boy_ids: set[int],
-        boys_by_id: dict[int, Boy],
+        boys_by_id: dict[int, _Member],
         by_boy: dict[int, list[FollowUp]],
         labels: dict[int, str],
         servant_names: dict[int, str],
@@ -539,11 +629,13 @@ class FollowUpPerformanceService(BaseService):
                 {
                     "id": boy.id,
                     "boy_id": boy.id,
-                    "boy_name": boy.boy_name,
+                    "boy_name": boy.name,
                     "class_id": boy.class_id,
                     "class_name": labels.get(boy.class_id, ""),
                     "servant_id": owner_id,
-                    "servant_name": group_servant_names.get(owner_id) if owner_id else None,
+                    "servant_name": group_servant_names.get(owner_id)
+                    if owner_id
+                    else None,
                     "last_date": _iso(last.action_date) if last else None,
                     "last_status": last.status.value if last and last.status else None,
                     "history": [
@@ -551,8 +643,10 @@ class FollowUpPerformanceService(BaseService):
                             "id": r.id,
                             "date": _iso(r.action_date),
                             "status": r.status.value if r.status else None,
-                            "teacher_id": r.teacher_id,
-                            "teacher_name": servant_names.get(r.teacher_id, "—"),
+                            "teacher_id": r.teacher_assignment_id,
+                            "teacher_name": servant_names.get(
+                                r.teacher_assignment_id, "—"
+                            ),
                             "note": r.note,
                         }
                         for r in ordered[:6]
@@ -565,7 +659,7 @@ class FollowUpPerformanceService(BaseService):
     @staticmethod
     def _by_class(
         classes: list[int],
-        boys: list[Boy],
+        boys: list[_Member],
         by_boy: dict[int, list[FollowUp]],
         follow_ups: list[FollowUp],
         labels: dict[int, str],

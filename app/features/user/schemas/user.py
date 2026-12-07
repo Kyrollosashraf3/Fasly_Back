@@ -85,6 +85,9 @@ class UserCreate(BaseModel):
     boy_id: int | None = Field(
         None, description="Set for role=user - the boy this login belongs to"
     )
+    person_id: int | None = Field(
+        None, description="Optional link to the shared persons directory"
+    )
     class_ids: list[int] = Field(
         default_factory=list,
         description="Set for role=general_admin - the classes he is answerable for",
@@ -126,6 +129,7 @@ class UserUpdate(BaseModel):
     )
     teacher_id: int | None = None
     boy_id: int | None = None
+    person_id: int | None = None
 
     @field_validator("phone", mode="before")
     @classmethod
@@ -225,6 +229,7 @@ class UserInDB(ORMResponse):
     church_id: int | None = None
     teacher_id: int | None = None
     boy_id: int | None = None
+    person_id: int | None = None
     created_at: datetime
     updated_at: datetime | None = None
 
@@ -238,15 +243,20 @@ class UserResponse(ORMResponse):
     church_id: int | None = None
     teacher_id: int | None = None
     boy_id: int | None = None
+    person_id: int | None = None
     created_at: datetime
     updated_at: datetime | None = None
-    # resolved from User.display_name (teacher -> boy -> None)
+    # resolved from User.display_name (teacher -> boy -> person -> None)
     display_name: str | None = None
     # True while password_hash is still NULL (signup not finished)
     pending_signup: bool = False
     # the classes a stage amin answers for (empty for every other role) -
     # resolved from User.managed_class_ids, so /auth/me carries his scope
     managed_class_ids: list[int] = []
+    # assignment-based identity: every active role/class the person holds
+    assignments: list[dict] = []
+    available_roles: list[str] = []
+    accessible_class_ids: list[int] = []
 
 
 class Token(BaseModel):

@@ -1,6 +1,7 @@
 # database
 sqlalchemy
 psycopg[binary]
+alembic
 
 # auth / security
 bcrypt

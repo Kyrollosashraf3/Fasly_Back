@@ -1,6 +1,4 @@
-"""Boys in a team (أولاد الفريق)."""
-
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
 from app.core.auth.deps import get_current_user
@@ -15,70 +13,48 @@ from app.features.team.schemas.team_member import (
 from app.features.team.services.team_member import TeamMemberService
 from app.features.user.models.user import User
 
-router = APIRouter(prefix="/team-members", tags=["Team members"])
+router = APIRouter(prefix="/team-members", tags=["Team Members"])
+
+
+def _svc(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    return TeamMemberService(db, user)
 
 
 @router.get("", response_model=list[TeamMemberResponse])
-def list_team_members(
-    team_id: int | None = None,
-    boy_id: int | None = None,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+def list_members(
+    team_id: int | None = Query(None),
+    assignment_id: int | None = Query(None),
+    member_type: str | None = Query(None, description="boy | teacher"),
+    svc: TeamMemberService = Depends(_svc),
 ):
-    return TeamMemberService(db, current_user).list(team_id=team_id, boy_id=boy_id)
+    return svc.list(team_id, assignment_id, member_type)
 
 
 @router.post("", response_model=TeamMemberResponse, status_code=status.HTTP_201_CREATED)
-def create_team_member(
-    data: TeamMemberCreate,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    return TeamMemberService(db, current_user).create(data)
+def add_member(data: TeamMemberCreate, svc: TeamMemberService = Depends(_svc)):
+    return svc.create(data)
 
 
-@router.post("/bulk")
-def bulk_create_team_members(
-    data: TeamMemberBulkCreate,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    return TeamMemberService(db, current_user).bulk(data)
+@router.post("/bulk", status_code=status.HTTP_201_CREATED)
+def add_members(data: TeamMemberBulkCreate, svc: TeamMemberService = Depends(_svc)):
+    return svc.bulk(data)
 
 
 @router.post("/unassign")
-def unassign_team_members(
-    data: TeamMemberUnassign,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    return TeamMemberService(db, current_user).unassign(data)
+def unassign_members(data: TeamMemberUnassign, svc: TeamMemberService = Depends(_svc)):
+    return svc.unassign(data)
 
 
 @router.get("/{row_id}", response_model=TeamMemberResponse)
-def get_team_member(
-    row_id: int,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    return TeamMemberService(db, current_user).get(row_id)
+def get_member(row_id: int, svc: TeamMemberService = Depends(_svc)):
+    return svc.get(row_id)
 
 
 @router.patch("/{row_id}", response_model=TeamMemberResponse)
-def update_team_member(
-    row_id: int,
-    data: TeamMemberUpdate,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    return TeamMemberService(db, current_user).update(row_id, data)
+def update_member(row_id: int, data: TeamMemberUpdate, svc: TeamMemberService = Depends(_svc)):
+    return svc.update(row_id, data)
 
 
 @router.delete("/{row_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_team_member(
-    row_id: int,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    TeamMemberService(db, current_user).delete(row_id)
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+def delete_member(row_id: int, svc: TeamMemberService = Depends(_svc)):
+    svc.delete(row_id)

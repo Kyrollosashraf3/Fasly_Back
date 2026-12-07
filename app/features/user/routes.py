@@ -3,20 +3,11 @@
 Three groups live in one router because they share one story:
 
     /auth/login, /auth/signup/*   pre-login - no user, so no service
-    /auth/me                     the caller's own profile
-    /auth/register, /auth/users  accounts - administrators only
+    /auth/me                      the caller's own profile
+    /auth/users                   accounts - administrators only
 """
 
-from fastapi import (
-    APIRouter,
-    Depends,
-    File,
-    HTTPException,
-    Request,
-    Response,
-    UploadFile,
-    status,
-)
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 
@@ -29,13 +20,6 @@ from app.core.auth.rate_limit import (
     login_account_key,
 )
 from app.core.auth.security import create_access_token, verify_password
-from app.features.school_class.services import ClassService
-from app.features.user.services import (
-    UserService,
-    complete_signup,
-    get_user_by_phone,
-    signup_check,
-)
 from app.db.database import get_db
 from app.features.user.models.user import User
 from app.features.user.schemas.user import (
@@ -47,6 +31,12 @@ from app.features.user.schemas.user import (
     UserCreate,
     UserResponse,
     UserUpdate,
+)
+from app.features.user.services import (
+    UserService,
+    complete_signup,
+    get_user_by_phone,
+    signup_check,
 )
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -75,9 +65,7 @@ def login_access_token(
             detail="هذا الحساب لسه محتاج تسجيل برقم تليفونه.",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    return Token(
-        access_token=create_access_token(str(user.id)), token_type="bearer"
-    )
+    return Token(access_token=create_access_token(str(user.id)), token_type="bearer")
 
 
 @router.post("/signup/check", response_model=SignupCheckResponse)
@@ -100,9 +88,7 @@ def finish_signup(
 ):
     """Set the password of a phone-registered account and log straight in."""
     user = complete_signup(db, payload.phone, payload.password)
-    return Token(
-        access_token=create_access_token(str(user.id)), token_type="bearer"
-    )
+    return Token(access_token=create_access_token(str(user.id)), token_type="bearer")
 
 
 @router.get("/me", response_model=UserResponse)
@@ -118,9 +104,7 @@ def list_users(
     return UserService(db, current_user).list_users()
 
 
-@router.post(
-    "/users", response_model=UserResponse, status_code=status.HTTP_201_CREATED
-)
+@router.post("/users", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
 def create_user(
     user_in: UserCreate,
     db: Session = Depends(get_db),
@@ -128,27 +112,12 @@ def create_user(
 ):
     """Register a login: the number only - the owner picks his password then.
 
-    ``/auth/register`` stays retired; the screen talks to ``/auth/users`` like
-    every other directory. The service decides who may create what (a class
-    amin only accounts of his classes, a stage-amin or super-admin role only
-    the church-wide amin) and raises its own 403.
+    The service decides who may create what (a class admin only accounts of
+    his classes; GENERAL_ADMIN / ABONA / SUPER_ADMIN only the platform owner)
+    and raises its own 403.
     """
     return UserService(db, current_user).create_user(user_in)
 
-
-
-
-
-@router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
-def register_user(
-    user_in: UserCreate,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin),
-):
-    raise HTTPException(
-        status_code=status.HTTP_404_NOT_FOUND,
-        detail="Not found.",
-    )
 
 @router.put("/users/{user_id}/classes", response_model=UserResponse)
 def set_user_classes(

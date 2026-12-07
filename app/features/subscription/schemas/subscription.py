@@ -11,7 +11,9 @@ SubscriptionType = Literal["charge", "recover"]
 
 class SubscriptionCreate(BaseModel):
     """تسجيل حركة مالية لولد في رحلة."""
-    boy_id: int = Field(..., description="معرف الولد")
+    boy_id: int | None = Field(None, description="معرف الولد (للتوافق مع الطلبات القديمة)")
+    teacher_id: int | None = Field(None, description="معرف الخادم المستهدف في رحلة خدام")
+    boy_assignment_id: int | None = Field(None, description="assignment الشخص المشترك")
     trip_id: int = Field(..., description="معرف الرحلة")
     type: SubscriptionType = Field(
         "charge", description="charge = مصروف، recover = استرداد"
@@ -48,7 +50,10 @@ class SubscriptionUpdate(BaseModel):
 
 class SubscriptionResponse(ORMResponse):
     id: int
-    boy_id: int
+    boy_id: int | None = None
+    boy_assignment_id: int | None = None
+    teacher_assignment_id: int | None = None
+    teacher_name: str | None = None
     trip_id: int
     type: SubscriptionTypeEnum
     value: int

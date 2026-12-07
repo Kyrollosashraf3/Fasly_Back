@@ -42,7 +42,7 @@ def assign_group(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Put boys under a servant (a boy belongs to exactly one group)."""
+    """Put boys under a servant (a boy may also stay in another's group)."""
     return GroupsService(db, current_user).assign(data.teacher_id, data.boy_ids)
 
 
@@ -52,7 +52,9 @@ def unassign_group(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    return GroupsService(db, current_user).unassign(data.boy_ids)
+    return GroupsService(db, current_user).unassign(
+        data.boy_ids, teacher_id=data.teacher_id
+    )
 
 
 @router.get("/template")
