@@ -82,7 +82,20 @@ class InventoryRequestLine(Base):
         Integer, ForeignKey("inv_requests.id", ondelete="CASCADE"), nullable=False, index=True
     )
     item_id = Column(
-        Integer, ForeignKey("inv_items.id", ondelete="RESTRICT"), nullable=False, index=True
+        Integer,
+        ForeignKey("inv_items.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+    #: سطر «صنف مش موجود في المخزن»: الطالب كتب الاسم بنفسه. لما الطلب يتقبل
+    #: بيتعمل له صنف جديد ويتربط بالسطر (``item_id`` يتلي).
+    requested_name = Column(Text, nullable=True)
+    requested_unit = Column(String(80), nullable=True)
+    requested_category_id = Column(
+        Integer,
+        ForeignKey("inv_categories.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
     )
     qty_requested = Column(Integer, nullable=False)
     qty_approved = Column(Integer, nullable=True)
@@ -91,3 +104,4 @@ class InventoryRequestLine(Base):
 
     request = relationship("InventoryRequest", back_populates="lines")
     item = relationship("InventoryItem", viewonly=True)
+    requested_category = relationship("InventoryCategory", viewonly=True)

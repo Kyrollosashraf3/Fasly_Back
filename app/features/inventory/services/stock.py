@@ -61,16 +61,29 @@ from ._shared import *  # noqa: F401,F403
 class InventoryStockMixin:
     def stock_in(self, data: InventoryStockIn) -> list[dict]:
         self._ensure_staff()
+        location = (
+            self._location(data.location_id)
+            if data.location_id is not None
+            else None
+        )
         items = self._lock_items([line.item_id for line in data.lines])
-        movements = [
-            self._apply_movement(
-                items[line.item_id],
-                InvMovementType.IN,
-                line.qty,
-                note=data.note,
+        movements = []
+        for line in data.lines:
+            item = items[line.item_id]
+            movements.append(
+                self._apply_movement(
+                    item,
+                    InvMovementType.IN,
+                    line.qty,
+                    note=data.note,
+                    location_id=location.id if location is not None else None,
+                )
             )
-            for line in data.lines
-        ]
+            # آخر مكان اتخزنت فيه البضاعة بيتسجل على الصنف نفسه كمان.
+            if location is not None:
+                item.location_id = location.id
+        if location is None and not movements:
+            raise HTTPException(status_code=422, detail="ضيف صنف وكمية للحركة.")
         self._commit_conflict("inventory stock-in", "تعذر تسجيل حركة المخزون.")
         for movement in movements:
             self.db.refresh(movement)

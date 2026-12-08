@@ -19,11 +19,17 @@ from app.features.inventory.schemas.item import (
     InventoryItemOut,
     InventoryItemUpdate,
 )
+from app.features.inventory.schemas.location import (
+    InventoryLocationCreate,
+    InventoryLocationOut,
+    InventoryLocationUpdate,
+)
 from app.features.inventory.schemas.report import InventoryOutstandingOut, InventorySummary
 from app.features.inventory.schemas.request import (
     InventoryRequestApprove,
     InventoryRequestApproveLine,
     InventoryRequestCreate,
+    InventoryRequestCustomLine,
     InventoryRequestLineCreate,
     InventoryRequestLineOut,
     InventoryRequestOut,
@@ -44,12 +50,16 @@ __all__ = [
     "InventoryItemCreate",
     "InventoryItemUpdate",
     "InventoryItemOut",
+    "InventoryLocationCreate",
+    "InventoryLocationUpdate",
+    "InventoryLocationOut",
     "InventoryStockLine",
     "InventoryStockIn",
     "InventoryAdjust",
     "InventoryWriteOff",
     "InventoryMovementOut",
     "InventoryRequestLineCreate",
+    "InventoryRequestCustomLine",
     "InventoryRequestCreate",
     "InventoryRequestApproveLine",
     "InventoryRequestApprove",

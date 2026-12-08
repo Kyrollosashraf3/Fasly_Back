@@ -82,6 +82,8 @@ class InventoryItemMixin:
         self._ensure_unique_item_name(name)
         if data.category_id is not None:
             self._category(data.category_id)
+        if data.location_id is not None:
+            self._location(data.location_id)
         item = InventoryItem(
             church_id=self.church_id(),
             category_id=data.category_id,
@@ -91,6 +93,7 @@ class InventoryItemMixin:
             is_returnable=data.is_returnable,
             low_stock_threshold=data.low_stock_threshold,
             location=data.location,
+            location_id=data.location_id,
             qty_on_hand=0,
         )
         self.db.add(item)
@@ -181,6 +184,8 @@ class InventoryItemMixin:
             self._ensure_unique_item_name(fields["name"], exclude_id=item.id)
         if "category_id" in fields and fields["category_id"] is not None:
             self._category(fields["category_id"])
+        if fields.get("location_id") is not None:
+            self._location(fields["location_id"])
         for field, value in fields.items():
             if field == "unit" and value is not None:
                 value = value.strip()

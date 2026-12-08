@@ -44,6 +44,12 @@ class InventoryItem(Base):
     is_returnable = Column(Boolean, nullable=False, default=True, server_default=text("TRUE"))
     low_stock_threshold = Column(Integer, nullable=True)
     location = Column(Text, nullable=True)
+    location_id = Column(
+        Integer,
+        ForeignKey("inv_locations.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     qty_on_hand = Column(Integer, nullable=False, default=0, server_default="0")
     is_active = Column(Boolean, nullable=False, default=True, server_default=text("TRUE"))
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
@@ -55,3 +61,4 @@ class InventoryItem(Base):
     )
 
     category = relationship("InventoryCategory", viewonly=True)
+    place = relationship("InventoryLocation", viewonly=True)

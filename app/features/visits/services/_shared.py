@@ -33,6 +33,11 @@ from app.features.school_class.models.school_class import SchoolClass
 from app.features.user.models.user import User
 from app.features.user_assignment.models.user_assignment import UserAssignment
 from app.features.visits.models import Visit, VisitReq, VisitTimeSheet
+
+# The ORM model is ``VisitReq``; the services name the request row
+# ``VisitRequest``. ``from ._shared import *`` makes this alias available in
+# every service mixin.
+VisitRequest = VisitReq
 from app.features.visits.schemas import (
     VisitCreate,
     VisitRequestApprove,

@@ -11,6 +11,11 @@ from pydantic import ValidationError
 
 from app.features.visits.schemas import VisitCreate, VisitOut, VisitRequestCreate
 from app.features.visits.services import VisitService
+
+# ``my_father_assignment`` joins UserAssignment with its configured
+# relationships, so every mapped model has to be registered before a query is
+# built (the app imports these through its routes).
+import app.core.app  # noqa: E402,F401
 from app.core.data.common import is_assistant, my_father_assignment
 from app.models.enums import RoleEnum
 
@@ -58,9 +63,8 @@ class VisitDomainTests(unittest.TestCase):
         visit = SimpleNamespace(
             id=3,
             father_assignment_id=4,
-            father_assignment=SimpleNamespace(
-                person=SimpleNamespace(full_name="Abouna")
-            ),
+            # The ORM relationship is `Visit.father` (the assignment row).
+            father=SimpleNamespace(person=SimpleNamespace(full_name="Abouna")),
             person_id=5,
             person=SimpleNamespace(full_name="Person"),
             visit_date="2026-12-10",
@@ -111,11 +115,14 @@ class VisitDomainTests(unittest.TestCase):
             role=RoleEnum.TEACHER,
         )
         query = MagicMock()
+        query.options.return_value = query
         query.join.return_value = query
         query.filter.return_value = query
         query.order_by.return_value = query
         assignment = SimpleNamespace(id=9)
         query.first.return_value = assignment
+        # ``my_father_assignment`` now reads through ``user_active_assignments``.
+        query.all.return_value = [assignment]
         db = SimpleNamespace(query=lambda model: query)
         self.assertIs(my_father_assignment(db, user), assignment)
         self.assertTrue(is_assistant(db, user, 2))

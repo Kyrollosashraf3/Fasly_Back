@@ -14,6 +14,7 @@ from app.core.data.common import (
     ensure_assignment_writer,
     ensure_my_church,
     ensure_my_class,
+    ensure_staff,
     get_or_404,
     is_manager,
     scope_assignments,
@@ -53,6 +54,8 @@ class UserAssignmentService(BaseService):
             data.role_id,
             data.class_id,
             requested_church_id=data.church_id,
+            # خادم بيسجّل ولد: يقدر يختار أي فصل في كنيسته (مش فصله بس).
+            any_class_in_church=not is_manager(self.user),
         )
         assignment = UserAssignment(
             church_id=self.church_for(
@@ -103,19 +106,23 @@ class UserAssignmentService(BaseService):
         commit(self.db, f"Assignment delete id={assignment_id}")
 
     def _ensure_create_allowed(self, data: UserAssignmentCreate) -> None:
-        """Amin level assigns any role in scope; a servant enrols a boy in his own class.
+        """Amin level assigns any role in scope; a servant enrols a boy in any
+        class of his own church.
 
         A servant adds people from the attendance sheet and the people screen:
         he creates the person and the BOY assignment in one go. He still cannot
-        hand out any other role, and only inside a class he answers for.
+        hand out any other role, but the class is free: a boy may join a class
+        whose servant is someone else (his own class is only the default).
         """
         if is_manager(self.user):
             ensure_assignment_scope(self.user, data.class_id)
             return
+        ensure_staff(self.user)
         role = self.db.get(Role, data.role_id)
         if role is None or role.name != "BOY" or data.class_id is None:
             deny("إدارة التعيينات لأمين الفصل فأعلى.")
-        ensure_my_class(self.db, self.user, data.class_id)
+        klass = self.db.get(SchoolClass, data.class_id)
+        ensure_my_church(self.db, self.user, klass.church_id if klass is not None else None)
 
     def _resolve(
         self,
@@ -124,6 +131,7 @@ class UserAssignmentService(BaseService):
         class_id: int | None,
         *,
         requested_church_id: int | None,
+        any_class_in_church: bool = False,
     ) -> tuple[Person, Role, SchoolClass | None]:
         person = get_or_404(self.db, Person, person_id, "Person")
         ensure_my_church(self.db, self.user, person.church_id)
@@ -132,7 +140,8 @@ class UserAssignmentService(BaseService):
         if class_id is not None:
             klass = get_or_404(self.db, SchoolClass, class_id, "Class")
             ensure_my_church(self.db, self.user, klass.church_id)
-            self.ensure_class(class_id)
+            if not any_class_in_church:
+                self.ensure_class(class_id)
             if person.church_id != klass.church_id:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,

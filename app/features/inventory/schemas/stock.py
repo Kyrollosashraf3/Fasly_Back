@@ -10,6 +10,8 @@ class InventoryStockLine(BaseModel):
 
 class InventoryStockIn(BaseModel):
     note: str | None = None
+    #: المكان اللي اتحطت فيه البضاعة الجديدة (من جدول ``inv_locations``).
+    location_id: int | None = None
     lines: list[InventoryStockLine] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -51,6 +53,8 @@ class InventoryMovementOut(BaseModel):
     qty: int
     person_name: str | None
     note: str | None
+    location_id: int | None = None
+    location_name: str | None = None
     created_by_name: str | None
     created_at: datetime
     issue_id: int | None

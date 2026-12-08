@@ -300,9 +300,7 @@ class VisitBaseMixin:
             self.db.query(VisitRequest)
             .join(UserAssignment, UserAssignment.id == VisitRequest.father_assignment_id)
             .options(
-                joinedload(VisitRequest.father_assignment).joinedload(
-                    UserAssignment.person
-                ),
+                joinedload(VisitRequest.father).joinedload(UserAssignment.person),
                 joinedload(VisitRequest.person),
                 joinedload(VisitRequest.requester).joinedload(User.person),
                 joinedload(VisitRequest.responder).joinedload(User.person),
@@ -345,7 +343,7 @@ class VisitBaseMixin:
         return {
             "id": request.id,
             "father_id": request.father_assignment_id,
-            "father_name": request.father_assignment.person.full_name,
+            "father_name": request.father.person.full_name,
             "person_id": request.person_id,
             "person_name": request.person.full_name,
             "requested_by": request.requested_by,
@@ -371,7 +369,7 @@ class VisitBaseMixin:
             self.db.query(Visit)
             .join(UserAssignment, UserAssignment.id == Visit.father_assignment_id)
             .options(
-                joinedload(Visit.father_assignment).joinedload(UserAssignment.person),
+                joinedload(Visit.father).joinedload(UserAssignment.person),
                 joinedload(Visit.person),
             )
         )
@@ -383,7 +381,7 @@ class VisitBaseMixin:
         result = {
             "id": visit.id,
             "father_id": visit.father_assignment_id,
-            "father_name": visit.father_assignment.person.full_name,
+            "father_name": visit.father.person.full_name,
             "person_id": visit.person_id,
             "person_name": visit.person.full_name,
             "visit_date": visit.visit_date,

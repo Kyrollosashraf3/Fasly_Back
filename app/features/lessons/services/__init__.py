@@ -12,8 +12,10 @@ from .plan import LessonPlanMixin
 
 from .missions import LessonMissionsMixin
 
+from .excel import LessonExcelMixin
+
 from ._shared import *  # noqa: F401,F403
 
-class LessonService(LessonBaseMixin, LessonLibraryMixin, LessonAssignmentsMixin, LessonPlanMixin, LessonMissionsMixin, BaseService):
+class LessonService(LessonBaseMixin, LessonLibraryMixin, LessonAssignmentsMixin, LessonPlanMixin, LessonMissionsMixin, LessonExcelMixin, BaseService):
 
     """The HTTP-facing service used by all lessons routes."""

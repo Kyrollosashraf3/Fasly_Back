@@ -291,6 +291,70 @@ def _ensure_trip_assign_church_id() -> None:
     logger.info("trip_assigns.church_id ready")
 
 
+def _ensure_inventory_columns() -> None:
+    """Give an older inventory schema the columns the models now expect.
+
+    ``create_all`` adds the new ``inv_locations`` table but never a missing
+    column, so an existing database keeps ``inv_items.location_id``,
+    ``inv_movements.location_id`` and the free-text request lines missing and
+    every read answers 500. Idempotent: a no-op after the first boot.
+    """
+    if engine.dialect.name != "postgresql":
+        return
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "ALTER TABLE inv_items ADD COLUMN IF NOT EXISTS location_id INTEGER "
+                "REFERENCES inv_locations(id) ON DELETE SET NULL"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_inv_items_location_id "
+                "ON inv_items (location_id)"
+            )
+        )
+        conn.execute(
+            text(
+                "ALTER TABLE inv_movements ADD COLUMN IF NOT EXISTS location_id INTEGER "
+                "REFERENCES inv_locations(id) ON DELETE SET NULL"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_inv_movements_location_id "
+                "ON inv_movements (location_id)"
+            )
+        )
+        # سطور الطلب بقت تقبل صنف مش موجود في المخزن (الطالب بيكتب اسمه).
+        conn.execute(
+            text("ALTER TABLE inv_request_lines ALTER COLUMN item_id DROP NOT NULL")
+        )
+        conn.execute(
+            text("ALTER TABLE inv_request_lines ADD COLUMN IF NOT EXISTS requested_name TEXT")
+        )
+        conn.execute(
+            text(
+                "ALTER TABLE inv_request_lines ADD COLUMN IF NOT EXISTS "
+                "requested_unit VARCHAR(80)"
+            )
+        )
+        conn.execute(
+            text(
+                "ALTER TABLE inv_request_lines ADD COLUMN IF NOT EXISTS "
+                "requested_category_id INTEGER REFERENCES inv_categories(id) "
+                "ON DELETE SET NULL"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_inv_request_lines_requested_category_id "
+                "ON inv_request_lines (requested_category_id)"
+            )
+        )
+    logger.info("inventory columns ready (locations + free-text request lines)")
+
+
 def create_tables() -> None:
     """Ensure all ORM tables exist on fresh DBs and baseline roles/church are seeded.
 
@@ -333,6 +397,7 @@ def create_tables() -> None:
         InventoryIssue,
         InventoryIssueLine,
         InventoryItem,
+        InventoryLocation,
         InventoryMovement,
         InventoryRequest,
         InventoryRequestLine,
@@ -346,6 +411,7 @@ def create_tables() -> None:
     _ensure_role_enum_values()
     _normalise_sheet_flags()
     _ensure_trip_assign_church_id()
+    _ensure_inventory_columns()
     _seed_roles()
     _ensure_default_church()
 

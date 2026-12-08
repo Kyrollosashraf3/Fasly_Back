@@ -35,6 +35,7 @@ from app.features.inventory.models import (
     InventoryIssue,
     InventoryIssueLine,
     InventoryItem,
+    InventoryLocation,
     InventoryMovement,
     InventoryRequest,
     InventoryRequestLine,
@@ -134,6 +135,21 @@ class InventoryBaseMixin:
             raise HTTPException(
                 status_code=500, detail="حدث خطأ أثناء حفظ بيانات المخزن."
             ) from None
+
+    def _location(self, location_id: int) -> InventoryLocation:
+        location = (
+            scope_church(
+                self.db.query(InventoryLocation), InventoryLocation, self.user
+            )
+            .filter(
+                InventoryLocation.id == location_id,
+                InventoryLocation.church_id == self.church_id(),
+            )
+            .first()
+        )
+        if location is None:
+            raise HTTPException(status_code=404, detail="مكان التخزين غير موجود.")
+        return location
 
     def _category(self, category_id: int) -> InventoryCategory:
         category = (
@@ -255,6 +271,10 @@ class InventoryBaseMixin:
             "is_returnable": item.is_returnable,
             "low_stock_threshold": item.low_stock_threshold,
             "location": item.location,
+            "location_id": item.location_id,
+            "location_name": (
+                item.place.name if item.place is not None else item.location
+            ),
             "description": item.description,
             "qty_on_hand": item.qty_on_hand,
             "reserved": reserved,
@@ -292,6 +312,7 @@ class InventoryBaseMixin:
         note: str | None = None,
         issue_line_id: int | None = None,
         person_id: int | None = None,
+        location_id: int | None = None,
     ) -> InventoryMovement:
         if qty == 0:
             raise HTTPException(status_code=422, detail="كمية الحركة لا يمكن أن تكون صفرًا.")
@@ -312,6 +333,7 @@ class InventoryBaseMixin:
             qty=qty,
             issue_line_id=issue_line_id,
             person_id=person_id,
+            location_id=location_id,
             note=note,
             created_by=self.user_id,
         )
@@ -345,6 +367,10 @@ class InventoryBaseMixin:
             "qty": movement.qty,
             "person_name": (
                 movement.person.full_name if movement.person is not None else None
+            ),
+            "location_id": movement.location_id,
+            "location_name": (
+                movement.place.name if movement.place is not None else None
             ),
             "note": movement.note,
             "created_by_name": (
@@ -387,6 +413,9 @@ class InventoryBaseMixin:
                 joinedload(InventoryRequest.class_),
                 joinedload(InventoryRequest.lines)
                 .joinedload(InventoryRequestLine.item),
+                joinedload(InventoryRequest.lines).joinedload(
+                    InventoryRequestLine.requested_category
+                ),
             ),
             InventoryRequest,
             self.user,
@@ -468,12 +497,24 @@ class InventoryBaseMixin:
                 {
                     "id": line.id,
                     "item_id": line.item_id,
-                    "item_name": line.item.name,
-                    "unit": line.item.unit,
+                    "item_name": (
+                        line.item.name if line.item is not None else line.requested_name
+                    ),
+                    "unit": (
+                        line.item.unit if line.item is not None else line.requested_unit
+                    )
+                    or "قطعة",
                     "qty_requested": line.qty_requested,
                     "qty_approved": line.qty_approved,
                     "qty_issued": line.qty_issued,
                     "note": line.note,
+                    "is_new_item": line.item_id is None,
+                    "requested_category_id": line.requested_category_id,
+                    "requested_category_name": (
+                        line.requested_category.name
+                        if line.requested_category is not None
+                        else None
+                    ),
                 }
                 for line in request.lines
             ],

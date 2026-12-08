@@ -55,7 +55,14 @@ class InventoryMovement(Base):
         Integer, ForeignKey("inv_issue_lines.id", ondelete="RESTRICT"), nullable=True, index=True
     )
     person_id = Column(
-        Integer, ForeignKey("persons.id", ondelete="RESTRICT"), nullable=True, index=True
+        Integer,
+        ForeignKey("persons.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    location_id = Column(
+        Integer,
+        ForeignKey("inv_locations.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
     )
     note = Column(Text, nullable=True)
     created_by = Column(
@@ -64,6 +71,7 @@ class InventoryMovement(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     item = relationship("InventoryItem", viewonly=True)
+    place = relationship("InventoryLocation", viewonly=True)
     person = relationship("Person", viewonly=True)
     creator = relationship("User", viewonly=True)
     issue_line = relationship("InventoryIssueLine", viewonly=True)

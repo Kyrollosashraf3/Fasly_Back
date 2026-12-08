@@ -89,10 +89,21 @@ def _audience(
     nudged with the class-free wording.
     """
     rows = (
-        db.query(PushDevice, PushDevice.church_id, Teacher.class_id, Teacher.id)
+        db.query(
+            PushDevice,
+            PushDevice.church_id,
+            UserAssignment.class_id,
+            UserAssignment.id,
+        )
         .join(User, User.id == PushDevice.user_id)
-        .outerjoin(Teacher, Teacher.id == User.teacher_id)
-        .filter(User.role.in_(RECIPIENT_ROLES), PushDevice.fails < MAX_FAILS)
+        .join(UserAssignment, UserAssignment.person_id == User.person_id)
+        .join(Role, Role.id == UserAssignment.role_id)
+        .filter(
+            UserAssignment.is_active.is_(True),
+            Role.name.in_(RECIPIENT_ROLES),
+            PushDevice.fails < MAX_FAILS,
+        )
+        .order_by(PushDevice.id)
         .all()
     )
     grouped: dict[tuple[int, int | None], list[tuple[PushDevice, int | None]]] = {}
@@ -105,22 +116,39 @@ def _devices(grouped: list[tuple[PushDevice, int | None]]) -> list[PushDevice]:
     return [device for device, _ in grouped]
 
 
-def _audience_users(db: Session) -> dict[tuple[int, int | None], list[User]]:
+def _audience_users(
+    db: Session,
+) -> dict[tuple[int, int | None], list[tuple[User, int]]]:
     """Recipient logins grouped by (church, class), devices or none.
 
     The bell must hold a reminder even for a servant who never switched web
     push on, so this asks for logins rather than subscriptions. Same keys as
-    ``_audience``: ``(church_id, None)`` is a servant with no class.
+    ``_audience``: ``(church_id, None)`` is a servant with no class. Each entry
+    carries the assignment id too - the Wednesday job needs it to ask who has
+    a group.
     """
     rows = (
-        db.query(User, Teacher.class_id)
-        .join(Teacher, Teacher.id == User.teacher_id)
-        .filter(User.role.in_(RECIPIENT_ROLES), User.teacher_id.isnot(None))
+        db.query(User, UserAssignment.class_id, UserAssignment.id)
+        .join(UserAssignment, UserAssignment.person_id == User.person_id)
+        .join(Role, Role.id == UserAssignment.role_id)
+        .filter(
+            UserAssignment.is_active.is_(True),
+            Role.name.in_(RECIPIENT_ROLES),
+            User.person_id.isnot(None),
+        )
+        .order_by(User.id, UserAssignment.class_id)
         .all()
     )
-    grouped: dict[tuple[int, int | None], list[User]] = {}
-    for user, class_id in rows:
-        grouped.setdefault((user.church_id, class_id), []).append(user)
+    grouped: dict[tuple[int, int | None], list[tuple[User, int]]] = {}
+    seen: set[int] = set()
+    for user, class_id, assignment_id in rows:
+        # A login with two assignments still gets one bell per class key.
+        if user.id in seen:
+            continue
+        seen.add(user.id)
+        grouped.setdefault((user.church_id, class_id), []).append(
+            (user, assignment_id)
+        )
     return grouped
 
 
@@ -194,14 +222,16 @@ def _fire(
     db: Session,
     log: NotificationLog,
     devices: list[PushDevice],
-    users: list[User] | None = None,
+    users: list[tuple[User, int]] | list[User] | None = None,
 ) -> None:
     """Put the message in each bell, deliver it to the phones, record the counts.
 
     The bell rows come first and do not depend on a phone answering: a servant
-    who never switched push on still finds the reminder in the app.
+    who never switched push on still finds the reminder in the app. ``users``
+    may be plain logins or ``(login, assignment_id)`` pairs.
     """
-    for user in users or []:
+    for entry in users or []:
+        user = entry[0] if isinstance(entry, tuple) else entry
         db.add(
             NotificationInbox(
                 church_id=log.church_id,
@@ -275,8 +305,20 @@ def _birthdays(db: Session, today: date) -> dict[int, list[str]]:
 
     found: dict[tuple[int, int], list[tuple[str, str]]] = {}
     rows = (
-        db.query(Boy.church_id, Boy.boy_name, Boy.birth_date, Boy.class_id)
-        .filter(func.extract("month", Boy.birth_date).in_({m for m, _ in wanted}))
+        db.query(
+            Person.church_id,
+            Person.full_name,
+            Person.birth_date,
+            UserAssignment.class_id,
+        )
+        .join(UserAssignment, UserAssignment.person_id == Person.id)
+        .join(Role, Role.id == UserAssignment.role_id)
+        .filter(
+            Role.name == "BOY",
+            UserAssignment.is_active.is_(True),
+            Person.birth_date.isnot(None),
+            func.extract("month", Person.birth_date).in_({m for m, _ in wanted}),
+        )
         .all()
     )
     for church_id, name, birth, class_id in rows:
@@ -309,6 +351,8 @@ def _birthday_reminder(db: Session, now: datetime) -> None:
     users_by_class = _audience_users(db)
     today = now.date()
     for (church_id, class_id), parts in hits.items():
+        if class_id is None:
+            continue
         grouped = audience.get((church_id, class_id))
         if not grouped:
             continue
@@ -339,19 +383,21 @@ def _wednesday_reminder(db: Session, now: datetime) -> None:
         link = FOLLOW_UP_LINK.format(class_id) if class_id is not None else "#/followup"
         prepared = {device.id for device in _with_group(db, grouped)}
         class_users = users_by_class.get((church_id, class_id), [])
-        on_segment = _servants_with_group(db, [u.teacher_id for u in class_users])
+        on_segment = _servants_with_group(
+            db, [assignment_id for _, assignment_id in class_users]
+        )
         segments = [
             (
                 "قوم حضر فقرتك",
                 "الأمين مستنيك يوم الأربعاء - جهّز فقرة مجموعتك.",
                 [d for d, _ in grouped if d.id in prepared],
-                [u for u in class_users if u.teacher_id in on_segment],
+                [pair for pair in class_users if pair[1] in on_segment],
             ),
             (
                 "حضر الدرس",
                 "مش عليك فقرة يوم الأربعاء - حضورك هو المطلوب. مستنينك.",
                 [d for d, _ in grouped if d.id not in prepared],
-                [u for u in class_users if u.teacher_id not in on_segment],
+                [pair for pair in class_users if pair[1] not in on_segment],
             ),
         ]
         for body_first, body, devices, users in segments:

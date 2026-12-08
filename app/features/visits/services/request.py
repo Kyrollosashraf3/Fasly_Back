@@ -35,6 +35,7 @@ from app.features.user_assignment.models.user_assignment import UserAssignment
 from app.features.visits.models import Visit, VisitReq, VisitTimeSheet
 from app.features.visits.schemas import (
     VisitCreate,
+    VisitPersonCreate,
     VisitRequestApprove,
     VisitRequestCreate,
     VisitRequestReject,
@@ -75,6 +76,13 @@ class VisitRequestMixin:
                 (VisitRequest.requested_by == self.user_id)
                 | (VisitRequest.person_id == (self.user.person_id or -1))
             )
+            # «حجوزاتي» لأبونا = الحجوزات اللي عنده هو، مش حجوزات باقي الآباء
+            # اللي هو حجزها لبولادهم.
+            my_father = my_father_assignment(self.db, self.user)
+            if my_father is not None:
+                query = query.filter(
+                    VisitRequest.father_assignment_id == my_father.id
+                )
         elif mine is False:
             query = query.filter(
                 VisitRequest.requested_by != self.user_id,
@@ -108,18 +116,28 @@ class VisitRequestMixin:
         background: BackgroundTasks | None = None,
     ) -> dict:
         father = self._father(data.father_id, invalid_status=422)
-        person = self._person(data.person_id, invalid_status=422)
+        person = (
+            self._person(data.person_id, invalid_status=422)
+            if data.person_id is not None
+            else None
+        )
         self._ensure_future(data.visit_date, data.visit_time)
         self._ensure_window(
             father.id, data.visit_date, data.visit_time, data.minutes
         )
-        self._ensure_no_overlap(
-            father.id,
-            person.id,
-            data.visit_date,
-            data.visit_time,
-            data.minutes,
-        )
+        if person is not None:
+            self._ensure_no_overlap(
+                father.id,
+                person.id,
+                data.visit_date,
+                data.visit_time,
+                data.minutes,
+            )
+        else:
+            # الشخص الجديد ملوش حجوزات سابقة، فالتحقق من التداخل بالشخص مش
+            # محتاج، والميعاد نفسه اتأكد فوق. بنضيفه بعد التحقق كله عشان أي
+            # رفض مرجوش مايسيبش شخص ناقص في الجدول.
+            person = self._create_person_for_booking(data.new_person)
         request = VisitRequest(
             father_assignment_id=father.id,
             person_id=person.id,
@@ -141,6 +159,74 @@ class VisitRequestMixin:
             f"visit-request-{request.id}",
         )
         return self._request_out(request)
+
+    def _create_person_for_booking(self, data: VisitPersonCreate | None) -> Person:
+        """شخص جديد أثناء الحجز، والفصل اختياري على قد المتاح.
+
+        الشخص بيتحفظ في ``persons`` دايماً. لو الفصل اتحدد وموجود في نفس
+        الكنيسة، بيتعمل له تعيين «ولد» في الفصل ده؛ لو مش اتحدد (أو الفصل مش
+        متاح)، التعيين بيتأجل لحد ما يتعين من الشعب.
+        """
+        if data is None:
+            raise HTTPException(status_code=422, detail="بيانات الشخص الجديد ناقصة.")
+        church_id = self.church_id()
+        if data.phone:
+            existing = (
+                self.db.query(Person)
+                .filter(Person.phone == data.phone, Person.church_id == church_id)
+                .first()
+            )
+            if existing is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        f"فيه شخص مسجل بالتليفون ده بالفعل: {existing.full_name} — "
+                        "اختاره من القائمة بدل ما تضيفه من جديد."
+                    ),
+                )
+        klass = None
+        if data.class_id is not None:
+            klass = (
+                self.db.query(SchoolClass)
+                .filter(
+                    SchoolClass.id == data.class_id,
+                    SchoolClass.church_id == church_id,
+                )
+                .first()
+            )
+            if klass is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail="الفصل المختار مش موجود في كنيسة الحجز.",
+                )
+        person = Person(
+            church_id=church_id,
+            full_name=data.full_name,
+            gender=data.gender,
+            birth_date=data.birth_date,
+            phone=data.phone,
+            phone_2=data.phone_2,
+            zone=data.zone,
+            address=data.address,
+            national_id=data.national_id,
+            note=data.note,
+        )
+        self.db.add(person)
+        self.db.flush()
+        if klass is not None:
+            boy_role = self.db.query(Role).filter(Role.name == "BOY").first()
+            if boy_role is not None:
+                self.db.add(
+                    UserAssignment(
+                        church_id=church_id,
+                        person_id=person.id,
+                        role_id=boy_role.id,
+                        class_id=klass.id,
+                        is_active=True,
+                    )
+                )
+                self.db.flush()
+        return person
 
     def approve_request(
         self,

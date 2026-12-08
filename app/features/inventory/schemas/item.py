@@ -13,6 +13,7 @@ class InventoryItemCreate(BaseModel):
     is_returnable: bool = True
     low_stock_threshold: int | None = Field(None, ge=0)
     location: str | None = Field(None, max_length=1000)
+    location_id: int | None = None
     description: str | None = None
     initial_qty: int = Field(0, ge=0)
 
@@ -33,6 +34,7 @@ class InventoryItemUpdate(BaseModel):
     is_returnable: bool | None = None
     low_stock_threshold: int | None = Field(None, ge=0)
     location: str | None = Field(None, max_length=1000)
+    location_id: int | None = None
     description: str | None = None
 
     @model_validator(mode="after")
@@ -59,6 +61,8 @@ class InventoryItemOut(BaseModel):
     is_returnable: bool
     low_stock_threshold: int | None
     location: str | None
+    location_id: int | None = None
+    location_name: str | None = None
     description: str | None
     qty_on_hand: int
     reserved: int

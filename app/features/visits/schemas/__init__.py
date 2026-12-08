@@ -3,6 +3,7 @@
 from app.features.visits.schemas.father import VisitFatherOut
 from app.features.visits.schemas.overview import OverviewItemOut
 from app.features.visits.schemas.request import (
+    VisitPersonCreate,
     VisitRequestApprove,
     VisitRequestCreate,
     VisitRequestOut,
@@ -28,6 +29,7 @@ __all__ = [
     "VisitSlotUpdate",
     "VisitSlotOut",
     "AvailableVisitSlot",
+    "VisitPersonCreate",
     "VisitRequestCreate",
     "VisitRequestUpdate",
     "VisitRequestApprove",

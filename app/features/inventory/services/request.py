@@ -129,6 +129,10 @@ class InventoryRequestMixin:
                         f"({available} {item.unit})."
                     ),
                 )
+        # سطور «صنف مش موجود»: بنتأكد بس إن التصنيف (لو اتحدد) للكنيسة دي.
+        for line in data.custom_lines:
+            if line.category_id is not None:
+                self._category(line.category_id)
         request = InventoryRequest(
             church_id=self.church_id(),
             requested_by=self.user_id,
@@ -144,6 +148,18 @@ class InventoryRequestMixin:
                 InventoryRequestLine(
                     request_id=request.id,
                     item_id=line.item_id,
+                    qty_requested=line.qty,
+                    note=line.note,
+                )
+            )
+        for line in data.custom_lines:
+            self.db.add(
+                InventoryRequestLine(
+                    request_id=request.id,
+                    item_id=None,
+                    requested_name=line.name,
+                    requested_unit=line.unit,
+                    requested_category_id=line.category_id,
                     qty_requested=line.qty,
                     note=line.note,
                 )
@@ -167,7 +183,9 @@ class InventoryRequestMixin:
     ) -> dict:
         self._ensure_staff()
         initial = self._request(request_id)
-        items = self._lock_items([line.item_id for line in initial.lines])
+        items = self._lock_items(
+            [line.item_id for line in initial.lines if line.item_id is not None]
+        )
         request = self._lock_request(request_id)
         if request.status != InvRequestStatus.PENDING:
             raise HTTPException(
@@ -185,15 +203,32 @@ class InventoryRequestMixin:
         line_ids = {line.id for line in lines}
         if any(line_id not in line_ids for line_id in requested_values):
             raise HTTPException(status_code=422, detail="سطر الطلب غير تابع لهذا الطلب.")
+        # سطر «صنف مش موجود» لو لقينا صنف نشط بنفس الاسم بنربطه بيه، وإلا
+        # بيفضل جديد وبيتعمل له صنف وقت القبول.
+        for line in lines:
+            if line.item_id is None and line.requested_name:
+                match = self._find_item_by_name(line.requested_name)
+                if match is not None:
+                    line.item_id = match.id
+        missing = [
+            line.item_id
+            for line in lines
+            if line.item_id is not None and line.item_id not in items
+        ]
+        if missing:
+            items.update(self._lock_items(missing))
+        approved_values: dict[int, int] = {}
         desired: dict[int, int] = {}
         for line in lines:
             quantity = requested_values.get(line.id, line.qty_requested)
             if quantity > line.qty_requested:
                 raise HTTPException(
                     status_code=422,
-                    detail=f"الكمية المقبولة لا يمكن أن تتجاوز المطلوبة للصنف رقم {line.item_id}.",
+                    detail=f"الكمية المقبولة لا يمكن أن تتجاوز المطلوبة في السطر {line.id}.",
                 )
-            desired[line.item_id] = desired.get(line.item_id, 0) + quantity
+            approved_values[line.id] = quantity
+            if line.item_id is not None:
+                desired[line.item_id] = desired.get(line.item_id, 0) + quantity
         reserved = self._reserved_by_items(list(items))
         shortages = self._availability_shortages(items, reserved, desired)
         if shortages:
@@ -202,7 +237,12 @@ class InventoryRequestMixin:
                 detail={"message": "الرصيد المتاح لا يكفي لقبول الطلب.", "shortages": shortages},
             )
         for line in lines:
-            line.qty_approved = requested_values.get(line.id, line.qty_requested)
+            quantity = approved_values[line.id]
+            if line.item_id is None and quantity > 0:
+                # صنف جديد: بيتضاف للأصناف، والكمية المقبولة بتتسجل كوارد.
+                item = self._create_item_from_line(line, quantity, request.id)
+                line.item_id = item.id
+            line.qty_approved = quantity
         request.status = (
             InvRequestStatus.APPROVED
             if any(line.qty_approved and line.qty_approved > 0 for line in lines)
@@ -224,6 +264,39 @@ class InventoryRequestMixin:
             f"inventory-request-{request.id}",
         )
         return self._request_out(self._request(request.id))
+
+    def _find_item_by_name(self, name: str) -> InventoryItem | None:
+        return (
+            scope_church(self.db.query(InventoryItem), InventoryItem, self.user)
+            .filter(
+                InventoryItem.church_id == self.church_id(),
+                InventoryItem.is_active.is_(True),
+                func.lower(InventoryItem.name) == name.strip().lower(),
+            )
+            .first()
+        )
+
+    def _create_item_from_line(
+        self, line: InventoryRequestLine, qty: int, request_id: int
+    ) -> InventoryItem:
+        """صنف مطلوب مش موجود في المخزن: بيتضاف، وكميته المقبولة بتتسجل وارد."""
+        item = InventoryItem(
+            church_id=self.church_id(),
+            category_id=line.requested_category_id,
+            name=(line.requested_name or "صنف جديد").strip(),
+            unit=(line.requested_unit or "قطعة").strip(),
+            is_returnable=True,
+            qty_on_hand=0,
+        )
+        self.db.add(item)
+        self.db.flush()
+        self._apply_movement(
+            item,
+            InvMovementType.IN,
+            qty,
+            note=f"وارد مع قبول طلب #{request_id}",
+        )
+        return item
 
     def reject_request(
         self,

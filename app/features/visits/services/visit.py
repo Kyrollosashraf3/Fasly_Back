@@ -81,7 +81,13 @@ class VisitMixin:
 
     def create_visit(self, data: VisitCreate) -> dict:
         father = ensure_father(self.db, self.user)
-        person = self._person(data.person_id, invalid_status=422)
+        # شخص مش مسجل: بيتحفظ في persons وقت التسجيل، ولو الفصل متاح بيتعين
+        # «ولد» فيه؛ ولو مش متاح التعيين بيتجاهل عادي.
+        person = (
+            self._person(data.person_id, invalid_status=422)
+            if data.person_id is not None
+            else self._create_person_for_booking(data.new_person)
+        )
         if data.next_visit_date is not None and data.next_visit_date < data.visit_date:
             raise HTTPException(
                 status_code=422,
@@ -224,9 +230,7 @@ class VisitMixin:
                 UserAssignment,
                 UserAssignment.id == Visit.father_assignment_id,
             ).options(
-                joinedload(Visit.father_assignment).joinedload(
-                    UserAssignment.person
-                )
+                joinedload(Visit.father).joinedload(UserAssignment.person)
             )
             visits = (
                 scope_visit_assignments(
@@ -288,7 +292,7 @@ class VisitMixin:
                     "class_id": person_class_id,
                     "last_visit_date": last_date,
                     "last_father_name": (
-                        latest.father_assignment.person.full_name if latest else None
+                        latest.father.person.full_name if latest else None
                     ),
                     "next_visit_date": next_date,
                     "days_since_last": days_since,

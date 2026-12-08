@@ -4,13 +4,22 @@ from datetime import date as Date
 from datetime import datetime, time
 from pydantic import BaseModel, Field, field_validator, model_validator
 from app.models.enums import VisitReqStatus
+from app.features.visits.schemas.request import VisitPersonCreate
 
 class VisitCreate(BaseModel):
-    person_id: int
+    #: شخص موجود في ``persons`` أو ``new_person`` لشخص مش مسجل — واحد بس.
+    person_id: int | None = None
+    new_person: VisitPersonCreate | None = None
     visit_date: Date
     note: str | None = None
     next_visit_date: Date | None = None
     request_id: int | None = None
+
+    @model_validator(mode="after")
+    def _one_person(self):
+        if (self.person_id is None) == (self.new_person is None):
+            raise ValueError("اختار الشخص أو ضيف شخص جديد — واحد بس من الاتنين.")
+        return self
 
     @model_validator(mode="after")
     def next_date_not_before_visit(self):

@@ -4,6 +4,8 @@ from fastapi import APIRouter
 
 from . import categories
 
+from . import locations
+
 from . import items
 
 from . import movements
@@ -14,9 +16,11 @@ from . import issues
 
 from . import reports
 
-router = APIRouter()
+router = APIRouter(prefix="/inventory")
 
 router.include_router(categories.router)
+
+router.include_router(locations.router)
 
 router.include_router(items.router)
 

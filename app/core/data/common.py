@@ -1070,31 +1070,6 @@ def scope_visit_persons(
     return query
 
 
-def my_father_assignment(db: Session, user: User) -> UserAssignment | None:
-    """The caller's active ABONA assignment in their current church."""
-    if user.person_id is None or is_unrestricted(user):
-        return None
-    church_id = (
-        getattr(user, "selected_church_id", None)
-        if is_unrestricted(user)
-        else user.church_id
-    )
-    if church_id is None:
-        return None
-    return (
-        db.query(UserAssignment)
-        .join(Role, Role.id == UserAssignment.role_id)
-        .filter(
-            UserAssignment.person_id == user.person_id,
-            UserAssignment.church_id == church_id,
-            UserAssignment.is_active.is_(True),
-            Role.name == "ABONA",
-        )
-        .order_by(UserAssignment.id)
-        .first()
-    )
-
-
 def is_assistant(
     db: Session, user: User, church_id: int | None = None
 ) -> bool:
@@ -1763,25 +1738,3 @@ def my_father_assignment(
     """
     rows = user_active_assignments(db, user, role_names=("ABONA",), church_id=church_id)
     return rows[0] if rows else None
-
-
-def is_assistant(user: User) -> bool:
-    """The secretary (سكرتارية) account that books and confirms appointments."""
-    return has_role(user, RoleEnum.ASSISTANT)
-
-
-def ensure_visit_staff(db: Session, user: User) -> None:
-    """403 unless the login is a father, a secretary, or the platform owner."""
-    if is_unrestricted(user):
-        return
-    if is_assistant(user) or my_father_assignment(db, user) is not None:
-        return
-    deny("الاعترافات ومواظبتها متاحة لأبونا أو السكرتارية.")
-
-
-def ensure_father(db: Session, user: User) -> UserAssignment:
-    """The calling father's own assignment, or 403."""
-    assignment = my_father_assignment(db, user)
-    if assignment is None:
-        deny("الدخول ده لأبونا بس.")
-    return assignment
