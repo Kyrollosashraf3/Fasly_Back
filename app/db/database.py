@@ -55,14 +55,15 @@ _ROLE_SEED = (
     (5, "ABONA", "Church amin (all classes in one church)"),
     (6, "SUPER_ADMIN", "developer"),
     (7, "ASSEST", "Assistant / helper role"),
+    (8, "inventory_assistant", "خادم وسائل الإيضاح"),
 )
 
 
 
 def _seed_roles() -> None:
-    """Insert the six baseline roles without touching existing rows."""
+    """Insert baseline roles and migrate the former duplicate assistant row."""
     with engine.begin() as conn:
-        for role_id, name, desc in _ROLE_SEED:
+        for role_id, name, desc in _ROLE_SEED[:-1]:
             exists = conn.execute(
                 text("SELECT 1 FROM roles WHERE id = :id OR name = :name"),
                 {"id": role_id, "name": name},
@@ -74,6 +75,82 @@ def _seed_roles() -> None:
                         "VALUES (:id, :name, :desc)"
                     ),
                     {"id": role_id, "name": name, "desc": desc},
+                )
+        legacy_assistant = conn.execute(
+            text("SELECT id FROM roles WHERE name = 'ASSISTANT'")
+        ).scalar()
+        secretary = conn.execute(
+            text("SELECT id FROM roles WHERE name = 'ASSEST'")
+        ).scalar()
+        if legacy_assistant is not None and secretary is not None:
+            conn.execute(
+                text(
+                    "UPDATE user_assigns AS current SET is_active = "
+                    "(current.is_active OR legacy.is_active) "
+                    "FROM user_assigns AS legacy "
+                    "WHERE legacy.role_id = :legacy_role "
+                    "AND current.role_id = :secretary_role "
+                    "AND legacy.person_id = current.person_id "
+                    "AND legacy.church_id = current.church_id "
+                    "AND legacy.class_id IS NOT DISTINCT FROM current.class_id"
+                ),
+                {
+                    "legacy_role": legacy_assistant,
+                    "secretary_role": secretary,
+                },
+            )
+            conn.execute(
+                text(
+                    "DELETE FROM user_assigns AS legacy "
+                    "USING user_assigns AS current "
+                    "WHERE legacy.role_id = :legacy_role "
+                    "AND current.role_id = :secretary_role "
+                    "AND legacy.person_id = current.person_id "
+                    "AND legacy.church_id = current.church_id "
+                    "AND legacy.class_id IS NOT DISTINCT FROM current.class_id"
+                ),
+                {
+                    "legacy_role": legacy_assistant,
+                    "secretary_role": secretary,
+                },
+            )
+            conn.execute(
+                text(
+                    "UPDATE user_assigns SET role_id = :secretary_role "
+                    "WHERE role_id = :legacy_role"
+                ),
+                {
+                    "legacy_role": legacy_assistant,
+                    "secretary_role": secretary,
+                },
+            )
+            conn.execute(
+                text("DELETE FROM roles WHERE id = :legacy_role"),
+                {"legacy_role": legacy_assistant},
+            )
+        inventory_role = conn.execute(
+            text("SELECT id FROM roles WHERE name = 'inventory_assistant'")
+        ).scalar()
+        if inventory_role is None:
+            desired_id, name, desc = _ROLE_SEED[-1]
+            id_taken = conn.execute(
+                text("SELECT 1 FROM roles WHERE id = :id"), {"id": desired_id}
+            ).first()
+            if id_taken is None:
+                conn.execute(
+                    text(
+                        "INSERT INTO roles (id, name, description) "
+                        "VALUES (:id, :name, :desc)"
+                    ),
+                    {"id": desired_id, "name": name, "desc": desc},
+                )
+            else:
+                conn.execute(
+                    text(
+                        "INSERT INTO roles (name, description) "
+                        "VALUES (:name, :desc)"
+                    ),
+                    {"name": name, "desc": desc},
                 )
         if engine.dialect.name == "postgresql":
             conn.execute(
@@ -224,6 +301,20 @@ def create_tables() -> None:
     from app.features.trip.models.trip_assignment import TripAssignment  # noqa: F401
     from app.features.trip_attendance.models.trip_attendance import (
         TripAttendance,  # noqa: F401
+    )
+    from app.features.visits.models.visit import (  # noqa: F401
+        Visit,
+        VisitRequest,
+        VisitTimeSheet,
+    )
+    from app.features.inventory.models.inventory import (  # noqa: F401
+        InventoryCategory,
+        InventoryIssue,
+        InventoryIssueLine,
+        InventoryItem,
+        InventoryMovement,
+        InventoryRequest,
+        InventoryRequestLine,
     )
     from app.features.user.models.user import User  # noqa: F401
     from app.features.user_assignment.models.user_assignment import (  # noqa: F401

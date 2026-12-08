@@ -21,6 +21,8 @@ from app.features.teacher_check.routes import router as teacher_checks_router
 from app.features.trip_attendance.routes import router as trip_attendance_router
 from app.features.trip.routes import router as trips_router
 from app.features.user_assignment.routes import router as user_assignments_router
+from app.features.visits.routes import router as visits_router
+from app.features.inventory.routes import router as inventory_router
 
 __all__ = [
     "base_router",
@@ -44,4 +46,6 @@ __all__ = [
     "task_values_router",
     "user_assignments_router",
     "dashboard_router",
+    "visits_router",
+    "inventory_router",
 ]

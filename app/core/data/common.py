@@ -62,6 +62,7 @@ _ASSIGNMENT_NAME_TO_ROLE_ENUM: dict[str, RoleEnum] = {
     "GENERAL_ADMIN": RoleEnum.GENERAL_ADMIN,
     "ABONA": RoleEnum.ABONA,
     "ASSISTANT": RoleEnum.ASSISTANT,
+    "inventory_assistant": RoleEnum.INVENTORY_ASSISTANT,
 }
 
 STAFF_ASSIGNMENT_ROLES = ("TEACHER", "ADMIN", "GENERAL_ADMIN", "ABONA")
@@ -1039,6 +1040,199 @@ def scope_assignments(db: Session, query: Query, user: User) -> Query:
     if is_unrestricted(user) or RoleEnum.ABONA in effective_role_enums(user):
         return scope_church(query, UserAssignment, user)
     return scope_classes(db, query, UserAssignment, user)
+
+
+def scope_visit_assignments(
+    db: Session,
+    query: Query,
+    user: User,
+    *,
+    church_id: int | None = None,
+) -> Query:
+    """Keep visit assignment queries inside the caller's selected church."""
+    query = scope_church(query, UserAssignment, user)
+    if church_id is not None:
+        query = query.filter(UserAssignment.church_id == church_id)
+    return query
+
+
+def scope_visit_persons(
+    db: Session,
+    query: Query,
+    user: User,
+    *,
+    church_id: int | None = None,
+) -> Query:
+    """Keep visit person lookups in the church chosen for this operation."""
+    query = scope_church(query, Person, user)
+    if church_id is not None:
+        query = query.filter(Person.church_id == church_id)
+    return query
+
+
+def my_father_assignment(db: Session, user: User) -> UserAssignment | None:
+    """The caller's active ABONA assignment in their current church."""
+    if user.person_id is None or is_unrestricted(user):
+        return None
+    church_id = (
+        getattr(user, "selected_church_id", None)
+        if is_unrestricted(user)
+        else user.church_id
+    )
+    if church_id is None:
+        return None
+    return (
+        db.query(UserAssignment)
+        .join(Role, Role.id == UserAssignment.role_id)
+        .filter(
+            UserAssignment.person_id == user.person_id,
+            UserAssignment.church_id == church_id,
+            UserAssignment.is_active.is_(True),
+            Role.name == "ABONA",
+        )
+        .order_by(UserAssignment.id)
+        .first()
+    )
+
+
+def is_assistant(
+    db: Session, user: User, church_id: int | None = None
+) -> bool:
+    """Whether the caller holds an active assistant assignment in this church."""
+    if user.person_id is None:
+        return False
+    target_church = church_id
+    if target_church is None:
+        target_church = (
+            getattr(user, "selected_church_id", None)
+            if is_unrestricted(user)
+            else user.church_id
+        )
+    if target_church is None:
+        return False
+    return (
+        db.query(UserAssignment.id)
+        .join(Role, Role.id == UserAssignment.role_id)
+        .filter(
+            UserAssignment.person_id == user.person_id,
+            UserAssignment.church_id == target_church,
+            UserAssignment.is_active.is_(True),
+            Role.name == "ASSEST",
+        )
+        .first()
+        is not None
+    )
+
+
+def ensure_visit_staff(
+    db: Session, user: User, church_id: int | None = None
+) -> None:
+    """Allow an Abona, church assistant, or super-admin for the selected church."""
+    target_church = church_id
+    if target_church is None:
+        target_church = (
+            getattr(user, "selected_church_id", None)
+            if is_unrestricted(user)
+            else user.church_id
+        )
+    if target_church is None:
+        deny("اختار الكنيسة أولًا.", status.HTTP_403_FORBIDDEN)
+    ensure_my_church(db, user, target_church)
+    if is_unrestricted(user):
+        return
+    if my_father_assignment(db, user) is not None or is_assistant(
+        db, user, target_church
+    ):
+        return
+    deny("المتاح لأبونا أو السكرتارية فقط.")
+
+
+def ensure_father(
+    db: Session, user: User, father_assignment_id: int | None = None
+) -> UserAssignment:
+    """Require the caller's own active Abona assignment."""
+    assignment = my_father_assignment(db, user)
+    if assignment is None or (
+        father_assignment_id is not None
+        and assignment.id != father_assignment_id
+    ):
+        deny("تسجيل الاعتراف متاح لأبونا صاحب التعيين فقط.")
+    return assignment
+
+
+def _inventory_church_id(user: User, church_id: int | None = None) -> int | None:
+    if church_id is not None:
+        return int(church_id)
+    if is_unrestricted(user):
+        selected = getattr(user, "selected_church_id", None)
+        return int(selected) if selected is not None else None
+    return int(user.church_id) if user.church_id is not None else None
+
+
+def is_inventory_staff(
+    db: Session, user: User, church_id: int | None = None
+) -> bool:
+    """Whether this login has an active inventory assignment in the church."""
+    target_church = _inventory_church_id(user, church_id)
+    if target_church is None:
+        return False
+    if is_unrestricted(user):
+        ensure_my_church(db, user, target_church)
+        return True
+    if user.person_id is None:
+        return False
+    query = scope_church(db.query(UserAssignment.id), UserAssignment, user)
+    return (
+        query.join(Role, Role.id == UserAssignment.role_id)
+        .filter(
+            UserAssignment.person_id == user.person_id,
+            UserAssignment.church_id == target_church,
+            UserAssignment.is_active.is_(True),
+            Role.name == "inventory_assistant",
+        )
+        .first()
+        is not None
+    )
+
+
+def ensure_inventory_staff(
+    db: Session, user: User, church_id: int | None = None
+) -> None:
+    """Require inventory staff or super-admin access to the selected church."""
+    target_church = _inventory_church_id(user, church_id)
+    if target_church is None:
+        deny("اختار الكنيسة أولًا.")
+    ensure_my_church(db, user, target_church)
+    if not is_inventory_staff(db, user, target_church):
+        deny("إدارة مخزن وسائل الإيضاح متاحة لخادم المخزن فقط.")
+
+
+def ensure_inventory_reader(
+    db: Session, user: User, church_id: int | None = None
+) -> None:
+    """Allow every active church role except BOY to use the inventory catalog."""
+    target_church = _inventory_church_id(user, church_id)
+    if target_church is None:
+        deny("اختار الكنيسة أولًا.")
+    ensure_my_church(db, user, target_church)
+    if is_unrestricted(user):
+        return
+    if user.person_id is None:
+        deny("مخزن وسائل الإيضاح متاح لأعضاء الكنيسة فقط.")
+    query = scope_church(db.query(UserAssignment.id), UserAssignment, user)
+    can_read = (
+        query.join(Role, Role.id == UserAssignment.role_id)
+        .filter(
+            UserAssignment.person_id == user.person_id,
+            UserAssignment.church_id == target_church,
+            UserAssignment.is_active.is_(True),
+            Role.name != "BOY",
+        )
+        .first()
+        is not None
+    )
+    if not can_read:
+        deny("الأولاد لا يمكنهم الدخول إلى مخزن وسائل الإيضاح.")
 
 
 def scope_attendance(db: Session, query: Query, user: User) -> Query:

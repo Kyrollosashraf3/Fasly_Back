@@ -24,6 +24,16 @@ _MODEL_MODULES = {
     "TripAttendance": "app.features.trip_attendance.models.trip_attendance",
     "User": "app.features.user.models.user",
     "UserAssignment": "app.features.user_assignment.models.user_assignment",
+    "Visit": "app.features.visits.models.visit",
+    "VisitRequest": "app.features.visits.models.visit",
+    "VisitTimeSheet": "app.features.visits.models.visit",
+    "InventoryCategory": "app.features.inventory.models.inventory",
+    "InventoryItem": "app.features.inventory.models.inventory",
+    "InventoryMovement": "app.features.inventory.models.inventory",
+    "InventoryRequest": "app.features.inventory.models.inventory",
+    "InventoryRequestLine": "app.features.inventory.models.inventory",
+    "InventoryIssue": "app.features.inventory.models.inventory",
+    "InventoryIssueLine": "app.features.inventory.models.inventory",
 }
 
 

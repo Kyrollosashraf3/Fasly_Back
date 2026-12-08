@@ -45,6 +45,8 @@ from app.routes import (
     trip_attendance_router,
     trips_router,
     user_assignments_router,
+    visits_router,
+    inventory_router,
 )
 
 logger = get_logger(__name__)
@@ -131,6 +133,8 @@ class FaslyApplication:
             tasks_router,
             task_values_router,
             user_assignments_router,
+            visits_router,
+            inventory_router,
             dashboard_router,
         ):
             self.app.include_router(router)

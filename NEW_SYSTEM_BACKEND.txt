@@ -1,0 +1,77 @@
+مخزن وسائل الإيضاح (Inventory)
+===============================
+
+الجداول
+-------
+- inv_categories: تصنيفات الكنيسة.
+- inv_items: أصناف الكنيسة ورصيدها الحالي؛ الرصيد لا يتغير إلا من دفتر الحركات.
+- inv_movements: دفتر حركات غير قابل للتعديل أو الحذف من واجهات النظام.
+- inv_requests و inv_request_lines: طلبات الصرف وكمياتها المطلوبة/المقبولة/المسلّمة.
+- inv_issues و inv_issue_lines: سجلات التسليم والاسترجاع والفقد والإلغاء.
+- خطوط الطلب والتسليم تتبع الكنيسة من سجل الطلب أو التسليم، ولا تحمل church_id مستقلًا.
+- الحركات تسجل كل زيادة أو نقص؛ يجب أن يساوي inv_items.qty_on_hand مجموع inv_movements.qty.
+
+الصلاحيات ونطاق الكنيسة
+-----------------------
+- قراءة التصنيفات والأصناف والطلبات/التسليمات الشخصية متاحة لأي تعيين نشط بالكنيسة
+  عدا دور BOY. الولد ممنوع من الموديول.
+- إدارة الأصناف والتصنيفات والمخزون والحركات والطلبات والتسليمات والاسترجاع متاحة
+  لتعيين inventory_assistant النشط أو super_admin داخل الكنيسة المختارة.
+- صاحب الطلب يقرأ طلباته ويلغي طلبًا pending أو approved لم يبدأ تسليمه.
+- غير خادم المخزن لا يرى إلا التسليمات المسجلة باسمه؛ outstanding يقيّد تلقائيًا باسمه.
+- كل استعلامات البيانات مقيدة بنطاق الكنيسة. المورد خارج الكنيسة يعامل كغير موجود.
+- نافذة العمل الزمنية لحساب اليوم والتأخير هي Africa/Cairo.
+
+المسارات
+--------
+- GET/POST/PATCH/DELETE /inventory/categories
+- GET/POST/PATCH/DELETE /inventory/items
+- POST /inventory/stock-in
+- POST /inventory/items/{id}/adjust
+- POST /inventory/items/{id}/write-off
+- GET /inventory/movements
+- GET/POST /inventory/requests
+- GET /inventory/requests/{id}
+- POST /inventory/requests/{id}/approve
+- POST /inventory/requests/{id}/reject
+- POST /inventory/requests/{id}/cancel
+- POST /inventory/requests/{id}/close
+- GET/POST /inventory/issues
+- GET /inventory/issues/{id}
+- POST /inventory/issues/{id}/return
+- POST /inventory/issues/{id}/void
+- GET /inventory/outstanding
+- GET /inventory/summary
+
+قواعد تشغيلية
+-------------
+- طلب pending لا يحجز كمية؛ الطلب approved يحجز qty_approved - qty_issued.
+- قبول الطلب والتسليم المباشر يتحققان من المتاح بعد الحجوزات.
+- عمليات المخزون تقفل صفوف الأصناف بترتيب item_id قبل إضافة الحركة وتحديث الرصيد.
+- السحب والاستلام والإتلاف والتسوية والإلغاء تسجل قيودًا مقابلة في inv_movements؛
+  لا يحدث تعديل أو حذف لحركة سابقة.
+- الأصناف تحذف حذفًا منطقيًا فقط، ولا يسمح بحذف صنف له كمية محجوزة.
+- تسليم الصنف غير القابل للرجوع لا يظهر في outstanding. الرجوع يزيد الرصيد بحركة
+  return، والفقد يسجل في السطر من دون حركة مخزون إضافية.
+
+ترحيل PostgreSQL
+----------------
+1. شغّل التطبيق مرة ليُنشئ create_all() الجداول ويزرع الأدوار.
+2. نفّذ مرة واحدة ملف NEW_SYSTEM.sql لقيود موديول الاعتراف، ثم نفّذ SQL التالي
+   لإضافة الفهارس الجزئية الخاصة بالمخزن:
+
+   CREATE UNIQUE INDEX IF NOT EXISTS uq_inv_items_church_name_active
+     ON inv_items (church_id, lower(name)) WHERE is_active;
+
+   CREATE INDEX IF NOT EXISTS ix_inv_issue_lines_item_returnable
+     ON inv_issue_lines (item_id) WHERE is_returnable;
+
+   ALTER TYPE role_enum ADD VALUE IF NOT EXISTS 'inventory_assistant';
+
+3. أضيفت قيمة role_enum المسماة assistant للاستخدام الداخلي لدور السكرتارية، لكن
+   صف roles الوحيد للسكرتارية هو ASSEST. إذا كانت قاعدة قديمة تحتوي صفًا باسم
+   ASSISTANT، فإن _seed_roles() ينقل تعييناته إلى ASSEST (مع حذف التعيين المكرر
+   للشخص/الكنيسة/الفصل نفسه) ثم يحذف الصف القديم. الصف inventory_assistant يزرعه
+   التطبيق بعد ذلك؛ لا تُنشئ صف ASSISTANT بديلًا.
+4. create_all() ينشئ الجداول وقيود CHECK العادية، لكنه لا ينشئ الفهرسين الجزئيين
+   أو قيود الاستبعاد؛ لذلك يجب تنفيذ أوامر الفهارس وNEW_SYSTEM.sql بعده.

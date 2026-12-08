@@ -1,0 +1,5230 @@
+diff --git a/NEW_SYSTEM.sql b/NEW_SYSTEM.sql
+new file mode 100644
+index 0000000..2f0a5e7
+--- /dev/null
++++ b/NEW_SYSTEM.sql
+@@ -0,0 +1,30 @@
++-- Apply once after the application has run create_all() for the visit tables.
++
++CREATE EXTENSION IF NOT EXISTS btree_gist;
++
++ALTER TYPE role_enum ADD VALUE IF NOT EXISTS 'assistant';
++ALTER TYPE role_enum ADD VALUE IF NOT EXISTS 'inventory_assistant';
++
++SELECT setval(
++    pg_get_serial_sequence('roles', 'id'),
++    GREATEST(COALESCE((SELECT MAX(id) FROM roles), 1), 1)
++);
++
++ALTER TABLE visit_time_sheet
++    ADD CONSTRAINT ex_visit_slots_no_overlap
++    EXCLUDE USING gist (
++        father_assignment_id WITH =,
++        tsrange(date + time_from, date + time_to, '[)') WITH &&
++    );
++
++ALTER TABLE visit_req
++    ADD CONSTRAINT ex_visit_req_no_overlap
++    EXCLUDE USING gist (
++        father_assignment_id WITH =,
++        tsrange(
++            visit_date + visit_time,
++            visit_date + visit_time + make_interval(mins => minutes),
++            '[)'
++        ) WITH &&
++    )
++    WHERE (status IN ('pending', 'approved'));
+diff --git a/NEW_SYSTEM_BACKEND.txt b/NEW_SYSTEM_BACKEND.txt
+new file mode 100644
+index 0000000..df7a5db
+--- /dev/null
++++ b/NEW_SYSTEM_BACKEND.txt
+@@ -0,0 +1,77 @@
++مخزن وسائل الإيضاح (Inventory)
++===============================
++
++الجداول
++-------
++- inv_categories: تصنيفات الكنيسة.
++- inv_items: أصناف الكنيسة ورصيدها الحالي؛ الرصيد لا يتغير إلا من دفتر الحركات.
++- inv_movements: دفتر حركات غير قابل للتعديل أو الحذف من واجهات النظام.
++- inv_requests و inv_request_lines: طلبات الصرف وكمياتها المطلوبة/المقبولة/المسلّمة.
++- inv_issues و inv_issue_lines: سجلات التسليم والاسترجاع والفقد والإلغاء.
++- خطوط الطلب والتسليم تتبع الكنيسة من سجل الطلب أو التسليم، ولا تحمل church_id مستقلًا.
++- الحركات تسجل كل زيادة أو نقص؛ يجب أن يساوي inv_items.qty_on_hand مجموع inv_movements.qty.
++
++الصلاحيات ونطاق الكنيسة
++-----------------------
++- قراءة التصنيفات والأصناف والطلبات/التسليمات الشخصية متاحة لأي تعيين نشط بالكنيسة
++  عدا دور BOY. الولد ممنوع من الموديول.
++- إدارة الأصناف والتصنيفات والمخزون والحركات والطلبات والتسليمات والاسترجاع متاحة
++  لتعيين inventory_assistant النشط أو super_admin داخل الكنيسة المختارة.
++- صاحب الطلب يقرأ طلباته ويلغي طلبًا pending أو approved لم يبدأ تسليمه.
++- غير خادم المخزن لا يرى إلا التسليمات المسجلة باسمه؛ outstanding يقيّد تلقائيًا باسمه.
++- كل استعلامات البيانات مقيدة بنطاق الكنيسة. المورد خارج الكنيسة يعامل كغير موجود.
++- نافذة العمل الزمنية لحساب اليوم والتأخير هي Africa/Cairo.
++
++المسارات
++--------
++- GET/POST/PATCH/DELETE /inventory/categories
++- GET/POST/PATCH/DELETE /inventory/items
++- POST /inventory/stock-in
++- POST /inventory/items/{id}/adjust
++- POST /inventory/items/{id}/write-off
++- GET /inventory/movements
++- GET/POST /inventory/requests
++- GET /inventory/requests/{id}
++- POST /inventory/requests/{id}/approve
++- POST /inventory/requests/{id}/reject
++- POST /inventory/requests/{id}/cancel
++- POST /inventory/requests/{id}/close
++- GET/POST /inventory/issues
++- GET /inventory/issues/{id}
++- POST /inventory/issues/{id}/return
++- POST /inventory/issues/{id}/void
++- GET /inventory/outstanding
++- GET /inventory/summary
++
++قواعد تشغيلية
++-------------
++- طلب pending لا يحجز كمية؛ الطلب approved يحجز qty_approved - qty_issued.
++- قبول الطلب والتسليم المباشر يتحققان من المتاح بعد الحجوزات.
++- عمليات المخزون تقفل صفوف الأصناف بترتيب item_id قبل إضافة الحركة وتحديث الرصيد.
++- السحب والاستلام والإتلاف والتسوية والإلغاء تسجل قيودًا مقابلة في inv_movements؛
++  لا يحدث تعديل أو حذف لحركة سابقة.
++- الأصناف تحذف حذفًا منطقيًا فقط، ولا يسمح بحذف صنف له كمية محجوزة.
++- تسليم الصنف غير القابل للرجوع لا يظهر في outstanding. الرجوع يزيد الرصيد بحركة
++  return، والفقد يسجل في السطر من دون حركة مخزون إضافية.
++
++ترحيل PostgreSQL
++----------------
++1. شغّل التطبيق مرة ليُنشئ create_all() الجداول ويزرع الأدوار.
++2. نفّذ مرة واحدة ملف NEW_SYSTEM.sql لقيود موديول الاعتراف، ثم نفّذ SQL التالي
++   لإضافة الفهارس الجزئية الخاصة بالمخزن:
++
++   CREATE UNIQUE INDEX IF NOT EXISTS uq_inv_items_church_name_active
++     ON inv_items (church_id, lower(name)) WHERE is_active;
++
++   CREATE INDEX IF NOT EXISTS ix_inv_issue_lines_item_returnable
++     ON inv_issue_lines (item_id) WHERE is_returnable;
++
++   ALTER TYPE role_enum ADD VALUE IF NOT EXISTS 'inventory_assistant';
++
++3. أضيفت قيمة role_enum المسماة assistant للاستخدام الداخلي لدور السكرتارية، لكن
++   صف roles الوحيد للسكرتارية هو ASSEST. إذا كانت قاعدة قديمة تحتوي صفًا باسم
++   ASSISTANT، فإن _seed_roles() ينقل تعييناته إلى ASSEST (مع حذف التعيين المكرر
++   للشخص/الكنيسة/الفصل نفسه) ثم يحذف الصف القديم. الصف inventory_assistant يزرعه
++   التطبيق بعد ذلك؛ لا تُنشئ صف ASSISTANT بديلًا.
++4. create_all() ينشئ الجداول وقيود CHECK العادية، لكنه لا ينشئ الفهرسين الجزئيين
++   أو قيود الاستبعاد؛ لذلك يجب تنفيذ أوامر الفهارس وNEW_SYSTEM.sql بعده.
+diff --git a/app/core/app.py b/app/core/app.py
+index b516911..4d6f936 100644
+--- a/app/core/app.py
++++ b/app/core/app.py
+@@ -45,6 +45,8 @@ from app.routes import (
+     trip_attendance_router,
+     trips_router,
+     user_assignments_router,
++    visits_router,
++    inventory_router,
+ )
+ 
+ logger = get_logger(__name__)
+@@ -131,6 +133,8 @@ class FaslyApplication:
+             tasks_router,
+             task_values_router,
+             user_assignments_router,
++            visits_router,
++            inventory_router,
+             dashboard_router,
+         ):
+             self.app.include_router(router)
+diff --git a/app/core/data/common.py b/app/core/data/common.py
+index d509c99..5cadbc2 100644
+--- a/app/core/data/common.py
++++ b/app/core/data/common.py
+@@ -61,6 +61,8 @@ _ASSIGNMENT_NAME_TO_ROLE_ENUM: dict[str, RoleEnum] = {
+     "ADMIN": RoleEnum.ADMIN,
+     "GENERAL_ADMIN": RoleEnum.GENERAL_ADMIN,
+     "ABONA": RoleEnum.ABONA,
++    "ASSEST": RoleEnum.ASSISTANT,
++    "inventory_assistant": RoleEnum.INVENTORY_ASSISTANT,
+ }
+ 
+ STAFF_ASSIGNMENT_ROLES = ("TEACHER", "ADMIN", "GENERAL_ADMIN", "ABONA")
+@@ -1040,6 +1042,199 @@ def scope_assignments(db: Session, query: Query, user: User) -> Query:
+     return scope_classes(db, query, UserAssignment, user)
+ 
+ 
++def scope_visit_assignments(
++    db: Session,
++    query: Query,
++    user: User,
++    *,
++    church_id: int | None = None,
++) -> Query:
++    """Keep visit assignment queries inside the caller's selected church."""
++    query = scope_church(query, UserAssignment, user)
++    if church_id is not None:
++        query = query.filter(UserAssignment.church_id == church_id)
++    return query
++
++
++def scope_visit_persons(
++    db: Session,
++    query: Query,
++    user: User,
++    *,
++    church_id: int | None = None,
++) -> Query:
++    """Keep visit person lookups in the church chosen for this operation."""
++    query = scope_church(query, Person, user)
++    if church_id is not None:
++        query = query.filter(Person.church_id == church_id)
++    return query
++
++
++def my_father_assignment(db: Session, user: User) -> UserAssignment | None:
++    """The caller's active ABONA assignment in their current church."""
++    if user.person_id is None or is_unrestricted(user):
++        return None
++    church_id = (
++        getattr(user, "selected_church_id", None)
++        if is_unrestricted(user)
++        else user.church_id
++    )
++    if church_id is None:
++        return None
++    return (
++        db.query(UserAssignment)
++        .join(Role, Role.id == UserAssignment.role_id)
++        .filter(
++            UserAssignment.person_id == user.person_id,
++            UserAssignment.church_id == church_id,
++            UserAssignment.is_active.is_(True),
++            Role.name == "ABONA",
++        )
++        .order_by(UserAssignment.id)
++        .first()
++    )
++
++
++def is_assistant(
++    db: Session, user: User, church_id: int | None = None
++) -> bool:
++    """Whether the caller holds an active assistant assignment in this church."""
++    if user.person_id is None:
++        return False
++    target_church = church_id
++    if target_church is None:
++        target_church = (
++            getattr(user, "selected_church_id", None)
++            if is_unrestricted(user)
++            else user.church_id
++        )
++    if target_church is None:
++        return False
++    return (
++        db.query(UserAssignment.id)
++        .join(Role, Role.id == UserAssignment.role_id)
++        .filter(
++            UserAssignment.person_id == user.person_id,
++            UserAssignment.church_id == target_church,
++            UserAssignment.is_active.is_(True),
++            Role.name == "ASSEST",
++        )
++        .first()
++        is not None
++    )
++
++
++def ensure_visit_staff(
++    db: Session, user: User, church_id: int | None = None
++) -> None:
++    """Allow an Abona, church assistant, or super-admin for the selected church."""
++    target_church = church_id
++    if target_church is None:
++        target_church = (
++            getattr(user, "selected_church_id", None)
++            if is_unrestricted(user)
++            else user.church_id
++        )
++    if target_church is None:
++        deny("اختار الكنيسة أولًا.", status.HTTP_403_FORBIDDEN)
++    ensure_my_church(db, user, target_church)
++    if is_unrestricted(user):
++        return
++    if my_father_assignment(db, user) is not None or is_assistant(
++        db, user, target_church
++    ):
++        return
++    deny("المتاح لأبونا أو السكرتارية فقط.")
++
++
++def ensure_father(
++    db: Session, user: User, father_assignment_id: int | None = None
++) -> UserAssignment:
++    """Require the caller's own active Abona assignment."""
++    assignment = my_father_assignment(db, user)
++    if assignment is None or (
++        father_assignment_id is not None
++        and assignment.id != father_assignment_id
++    ):
++        deny("تسجيل الاعتراف متاح لأبونا صاحب التعيين فقط.")
++    return assignment
++
++
++def _inventory_church_id(user: User, church_id: int | None = None) -> int | None:
++    if church_id is not None:
++        return int(church_id)
++    if is_unrestricted(user):
++        selected = getattr(user, "selected_church_id", None)
++        return int(selected) if selected is not None else None
++    return int(user.church_id) if user.church_id is not None else None
++
++
++def is_inventory_staff(
++    db: Session, user: User, church_id: int | None = None
++) -> bool:
++    """Whether this login has an active inventory assignment in the church."""
++    target_church = _inventory_church_id(user, church_id)
++    if target_church is None:
++        return False
++    if is_unrestricted(user):
++        ensure_my_church(db, user, target_church)
++        return True
++    if user.person_id is None:
++        return False
++    query = scope_church(db.query(UserAssignment.id), UserAssignment, user)
++    return (
++        query.join(Role, Role.id == UserAssignment.role_id)
++        .filter(
++            UserAssignment.person_id == user.person_id,
++            UserAssignment.church_id == target_church,
++            UserAssignment.is_active.is_(True),
++            Role.name == "inventory_assistant",
++        )
++        .first()
++        is not None
++    )
++
++
++def ensure_inventory_staff(
++    db: Session, user: User, church_id: int | None = None
++) -> None:
++    """Require inventory staff or super-admin access to the selected church."""
++    target_church = _inventory_church_id(user, church_id)
++    if target_church is None:
++        deny("اختار الكنيسة أولًا.")
++    ensure_my_church(db, user, target_church)
++    if not is_inventory_staff(db, user, target_church):
++        deny("إدارة مخزن وسائل الإيضاح متاحة لخادم المخزن فقط.")
++
++
++def ensure_inventory_reader(
++    db: Session, user: User, church_id: int | None = None
++) -> None:
++    """Allow every active church role except BOY to use the inventory catalog."""
++    target_church = _inventory_church_id(user, church_id)
++    if target_church is None:
++        deny("اختار الكنيسة أولًا.")
++    ensure_my_church(db, user, target_church)
++    if is_unrestricted(user):
++        return
++    if user.person_id is None:
++        deny("مخزن وسائل الإيضاح متاح لأعضاء الكنيسة فقط.")
++    query = scope_church(db.query(UserAssignment.id), UserAssignment, user)
++    can_read = (
++        query.join(Role, Role.id == UserAssignment.role_id)
++        .filter(
++            UserAssignment.person_id == user.person_id,
++            UserAssignment.church_id == target_church,
++            UserAssignment.is_active.is_(True),
++            Role.name != "BOY",
++        )
++        .first()
++        is not None
++    )
++    if not can_read:
++        deny("الأولاد لا يمكنهم الدخول إلى مخزن وسائل الإيضاح.")
++
++
+ def scope_attendance(db: Session, query: Query, user: User) -> Query:
+     query = scope_church(query, Attend, user)
+     if is_only_boy(user):
+diff --git a/app/db/database.py b/app/db/database.py
+index 7eb5674..c5b7ef3 100644
+--- a/app/db/database.py
++++ b/app/db/database.py
+@@ -55,14 +55,15 @@ _ROLE_SEED = (
+     (5, "ABONA", "Church amin (all classes in one church)"),
+     (6, "SUPER_ADMIN", "developer"),
+     (7, "ASSEST", "Assistant / helper role"),
++    (8, "inventory_assistant", "خادم وسائل الإيضاح"),
+ )
+ 
+ 
+ 
+ def _seed_roles() -> None:
+-    """Insert the six baseline roles without touching existing rows."""
++    """Insert baseline roles and migrate the former duplicate assistant row."""
+     with engine.begin() as conn:
+-        for role_id, name, desc in _ROLE_SEED:
++        for role_id, name, desc in _ROLE_SEED[:-1]:
+             exists = conn.execute(
+                 text("SELECT 1 FROM roles WHERE id = :id OR name = :name"),
+                 {"id": role_id, "name": name},
+@@ -75,6 +76,82 @@ def _seed_roles() -> None:
+                     ),
+                     {"id": role_id, "name": name, "desc": desc},
+                 )
++        legacy_assistant = conn.execute(
++            text("SELECT id FROM roles WHERE name = 'ASSISTANT'")
++        ).scalar()
++        secretary = conn.execute(
++            text("SELECT id FROM roles WHERE name = 'ASSEST'")
++        ).scalar()
++        if legacy_assistant is not None and secretary is not None:
++            conn.execute(
++                text(
++                    "UPDATE user_assigns AS current SET is_active = "
++                    "(current.is_active OR legacy.is_active) "
++                    "FROM user_assigns AS legacy "
++                    "WHERE legacy.role_id = :legacy_role "
++                    "AND current.role_id = :secretary_role "
++                    "AND legacy.person_id = current.person_id "
++                    "AND legacy.church_id = current.church_id "
++                    "AND legacy.class_id IS NOT DISTINCT FROM current.class_id"
++                ),
++                {
++                    "legacy_role": legacy_assistant,
++                    "secretary_role": secretary,
++                },
++            )
++            conn.execute(
++                text(
++                    "DELETE FROM user_assigns AS legacy "
++                    "USING user_assigns AS current "
++                    "WHERE legacy.role_id = :legacy_role "
++                    "AND current.role_id = :secretary_role "
++                    "AND legacy.person_id = current.person_id "
++                    "AND legacy.church_id = current.church_id "
++                    "AND legacy.class_id IS NOT DISTINCT FROM current.class_id"
++                ),
++                {
++                    "legacy_role": legacy_assistant,
++                    "secretary_role": secretary,
++                },
++            )
++            conn.execute(
++                text(
++                    "UPDATE user_assigns SET role_id = :secretary_role "
++                    "WHERE role_id = :legacy_role"
++                ),
++                {
++                    "legacy_role": legacy_assistant,
++                    "secretary_role": secretary,
++                },
++            )
++            conn.execute(
++                text("DELETE FROM roles WHERE id = :legacy_role"),
++                {"legacy_role": legacy_assistant},
++            )
++        inventory_role = conn.execute(
++            text("SELECT id FROM roles WHERE name = 'inventory_assistant'")
++        ).scalar()
++        if inventory_role is None:
++            desired_id, name, desc = _ROLE_SEED[-1]
++            id_taken = conn.execute(
++                text("SELECT 1 FROM roles WHERE id = :id"), {"id": desired_id}
++            ).first()
++            if id_taken is None:
++                conn.execute(
++                    text(
++                        "INSERT INTO roles (id, name, description) "
++                        "VALUES (:id, :name, :desc)"
++                    ),
++                    {"id": desired_id, "name": name, "desc": desc},
++                )
++            else:
++                conn.execute(
++                    text(
++                        "INSERT INTO roles (name, description) "
++                        "VALUES (:name, :desc)"
++                    ),
++                    {"name": name, "desc": desc},
++                )
+         if engine.dialect.name == "postgresql":
+             conn.execute(
+                 text(
+@@ -176,6 +253,20 @@ def create_tables() -> None:
+     from app.features.trip_attendance.models.trip_attendance import (
+         TripAttendance,  # noqa: F401
+     )
++    from app.features.visits.models.visit import (  # noqa: F401
++        Visit,
++        VisitRequest,
++        VisitTimeSheet,
++    )
++    from app.features.inventory.models.inventory import (  # noqa: F401
++        InventoryCategory,
++        InventoryIssue,
++        InventoryIssueLine,
++        InventoryItem,
++        InventoryMovement,
++        InventoryRequest,
++        InventoryRequestLine,
++    )
+     from app.features.user.models.user import User  # noqa: F401
+     from app.features.user_assignment.models.user_assignment import (  # noqa: F401
+         UserAssignment,
+diff --git a/app/features/inventory/models/inventory.py b/app/features/inventory/models/inventory.py
+new file mode 100644
+index 0000000..d3cdf4e
+--- /dev/null
++++ b/app/features/inventory/models/inventory.py
+@@ -0,0 +1,267 @@
++from sqlalchemy import (
++    Boolean,
++    CheckConstraint,
++    Column,
++    Date,
++    DateTime,
++    Enum,
++    ForeignKey,
++    Index,
++    Integer,
++    String,
++    Text,
++    UniqueConstraint,
++    func,
++    text,
++)
++from sqlalchemy.orm import relationship
++
++from app.db.database import Base
++from app.models.enums import InvMovementType, InvRequestStatus
++
++
++class InventoryCategory(Base):
++    __tablename__ = "inv_categories"
++    __table_args__ = (
++        UniqueConstraint("church_id", "name", name="uq_inv_categories_church_name"),
++    )
++
++    id = Column(Integer, primary_key=True, index=True)
++    church_id = Column(
++        Integer, ForeignKey("churches.id", ondelete="RESTRICT"), nullable=False, index=True
++    )
++    name = Column(Text, nullable=False)
++    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
++
++
++class InventoryItem(Base):
++    __tablename__ = "inv_items"
++    __table_args__ = (
++        CheckConstraint("qty_on_hand >= 0", name="ck_inv_items_qty_nonnegative"),
++        CheckConstraint(
++            "low_stock_threshold IS NULL OR low_stock_threshold >= 0",
++            name="ck_inv_items_threshold_nonnegative",
++        ),
++        Index("ix_inv_items_church_is_active", "church_id", "is_active"),
++    )
++
++    id = Column(Integer, primary_key=True, index=True)
++    church_id = Column(
++        Integer, ForeignKey("churches.id", ondelete="RESTRICT"), nullable=False, index=True
++    )
++    category_id = Column(
++        Integer, ForeignKey("inv_categories.id", ondelete="SET NULL"), nullable=True, index=True
++    )
++    name = Column(Text, nullable=False)
++    description = Column(Text, nullable=True)
++    unit = Column(String(80), nullable=False, default="قطعة", server_default="قطعة")
++    is_returnable = Column(Boolean, nullable=False, default=True, server_default=text("TRUE"))
++    low_stock_threshold = Column(Integer, nullable=True)
++    location = Column(Text, nullable=True)
++    qty_on_hand = Column(Integer, nullable=False, default=0, server_default="0")
++    is_active = Column(Boolean, nullable=False, default=True, server_default=text("TRUE"))
++    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
++    updated_at = Column(
++        DateTime(timezone=True),
++        nullable=False,
++        server_default=func.now(),
++        onupdate=func.now(),
++    )
++
++    category = relationship("InventoryCategory", viewonly=True)
++
++
++class InventoryMovement(Base):
++    __tablename__ = "inv_movements"
++    __table_args__ = (
++        CheckConstraint("qty <> 0", name="ck_inv_movements_qty_nonzero"),
++        CheckConstraint(
++            "(type IN ('in', 'return') AND qty > 0) OR "
++            "(type IN ('out', 'write_off') AND qty < 0) OR "
++            "(type = 'adjust')",
++            name="ck_inv_movements_type_sign",
++        ),
++        Index("ix_inv_movements_item_created", "item_id", text("created_at DESC")),
++    )
++
++    id = Column(Integer, primary_key=True, index=True)
++    church_id = Column(
++        Integer, ForeignKey("churches.id", ondelete="RESTRICT"), nullable=False, index=True
++    )
++    item_id = Column(
++        Integer, ForeignKey("inv_items.id", ondelete="RESTRICT"), nullable=False
++    )
++    type = Column(
++        Enum(
++            InvMovementType,
++            name="inv_movement_type",
++            native_enum=False,
++            create_constraint=True,
++            values_callable=lambda enum: [member.value for member in enum],
++        ),
++        nullable=False,
++    )
++    qty = Column(Integer, nullable=False)
++    issue_line_id = Column(
++        Integer, ForeignKey("inv_issue_lines.id", ondelete="RESTRICT"), nullable=True, index=True
++    )
++    person_id = Column(
++        Integer, ForeignKey("persons.id", ondelete="RESTRICT"), nullable=True, index=True
++    )
++    note = Column(Text, nullable=True)
++    created_by = Column(
++        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True
++    )
++    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
++
++    item = relationship("InventoryItem", viewonly=True)
++    person = relationship("Person", viewonly=True)
++    creator = relationship("User", viewonly=True)
++    issue_line = relationship("InventoryIssueLine", viewonly=True)
++
++
++class InventoryRequest(Base):
++    __tablename__ = "inv_requests"
++    __table_args__ = (Index("ix_inv_requests_church_status", "church_id", "status"),)
++
++    id = Column(Integer, primary_key=True, index=True)
++    church_id = Column(
++        Integer, ForeignKey("churches.id", ondelete="RESTRICT"), nullable=False, index=True
++    )
++    requested_by = Column(
++        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True
++    )
++    class_id = Column(
++        Integer, ForeignKey("school_classes.id", ondelete="SET NULL"), nullable=True, index=True
++    )
++    needed_date = Column(Date, nullable=True)
++    purpose = Column(Text, nullable=True)
++    status = Column(
++        Enum(
++            InvRequestStatus,
++            name="inv_request_status",
++            native_enum=False,
++            create_constraint=True,
++            values_callable=lambda enum: [member.value for member in enum],
++        ),
++        nullable=False,
++        default=InvRequestStatus.PENDING,
++        server_default=InvRequestStatus.PENDING.value,
++    )
++    reject_reason = Column(Text, nullable=True)
++    requested_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
++    decided_at = Column(DateTime(timezone=True), nullable=True)
++    decided_by = Column(
++        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=True
++    )
++
++    requester = relationship("User", foreign_keys=[requested_by], viewonly=True)
++    decider = relationship("User", foreign_keys=[decided_by], viewonly=True)
++    class_ = relationship("SchoolClass", viewonly=True)
++    lines = relationship(
++        "InventoryRequestLine",
++        back_populates="request",
++        cascade="all, delete-orphan",
++        passive_deletes=True,
++    )
++
++
++class InventoryRequestLine(Base):
++    __tablename__ = "inv_request_lines"
++    __table_args__ = (
++        UniqueConstraint("request_id", "item_id", name="uq_inv_request_lines_request_item"),
++        CheckConstraint("qty_requested > 0", name="ck_inv_request_lines_qty_requested"),
++        CheckConstraint(
++            "qty_approved IS NULL OR qty_approved >= 0",
++            name="ck_inv_request_lines_qty_approved",
++        ),
++        CheckConstraint("qty_issued >= 0", name="ck_inv_request_lines_qty_issued"),
++    )
++
++    id = Column(Integer, primary_key=True, index=True)
++    request_id = Column(
++        Integer, ForeignKey("inv_requests.id", ondelete="CASCADE"), nullable=False, index=True
++    )
++    item_id = Column(
++        Integer, ForeignKey("inv_items.id", ondelete="RESTRICT"), nullable=False, index=True
++    )
++    qty_requested = Column(Integer, nullable=False)
++    qty_approved = Column(Integer, nullable=True)
++    qty_issued = Column(Integer, nullable=False, default=0, server_default="0")
++    note = Column(Text, nullable=True)
++
++    request = relationship("InventoryRequest", back_populates="lines")
++    item = relationship("InventoryItem", viewonly=True)
++
++
++class InventoryIssue(Base):
++    __tablename__ = "inv_issues"
++
++    id = Column(Integer, primary_key=True, index=True)
++    church_id = Column(
++        Integer, ForeignKey("churches.id", ondelete="RESTRICT"), nullable=False, index=True
++    )
++    issued_to_person_id = Column(
++        Integer, ForeignKey("persons.id", ondelete="RESTRICT"), nullable=False, index=True
++    )
++    issued_by = Column(
++        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True
++    )
++    issued_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
++    request_id = Column(
++        Integer, ForeignKey("inv_requests.id", ondelete="RESTRICT"), nullable=True, index=True
++    )
++    expected_return_date = Column(Date, nullable=True)
++    note = Column(Text, nullable=True)
++    voided_at = Column(DateTime(timezone=True), nullable=True)
++    voided_by = Column(Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=True)
++    void_reason = Column(Text, nullable=True)
++
++    recipient = relationship("Person", viewonly=True)
++    issuer = relationship("User", foreign_keys=[issued_by], viewonly=True)
++    voider = relationship("User", foreign_keys=[voided_by], viewonly=True)
++    request = relationship("InventoryRequest", viewonly=True)
++    lines = relationship(
++        "InventoryIssueLine",
++        back_populates="issue",
++        cascade="all, delete-orphan",
++        passive_deletes=True,
++    )
++
++
++class InventoryIssueLine(Base):
++    __tablename__ = "inv_issue_lines"
++    __table_args__ = (
++        CheckConstraint("qty > 0", name="ck_inv_issue_lines_qty"),
++        CheckConstraint(
++            "qty_returned >= 0 AND qty_lost >= 0 AND qty_returned + qty_lost <= qty",
++            name="ck_inv_issue_lines_returned_lost",
++        ),
++        CheckConstraint(
++            "is_returnable OR (qty_returned = 0 AND qty_lost = 0)",
++            name="ck_inv_issue_lines_nonreturnable",
++        ),
++        Index("ix_inv_issue_lines_issue_id", "issue_id"),
++    )
++
++    id = Column(Integer, primary_key=True, index=True)
++    issue_id = Column(
++        Integer, ForeignKey("inv_issues.id", ondelete="CASCADE"), nullable=False
++    )
++    item_id = Column(
++        Integer, ForeignKey("inv_items.id", ondelete="RESTRICT"), nullable=False
++    )
++    request_line_id = Column(
++        Integer,
++        ForeignKey("inv_request_lines.id", ondelete="RESTRICT"),
++        nullable=True,
++        index=True,
++    )
++    qty = Column(Integer, nullable=False)
++    is_returnable = Column(Boolean, nullable=False)
++    qty_returned = Column(Integer, nullable=False, default=0, server_default="0")
++    qty_lost = Column(Integer, nullable=False, default=0, server_default="0")
++
++    issue = relationship("InventoryIssue", back_populates="lines")
++    item = relationship("InventoryItem", viewonly=True)
++    request_line = relationship("InventoryRequestLine", viewonly=True)
+diff --git a/app/features/inventory/routes.py b/app/features/inventory/routes.py
+new file mode 100644
+index 0000000..db225b5
+--- /dev/null
++++ b/app/features/inventory/routes.py
+@@ -0,0 +1,352 @@
++from datetime import date
++
++from fastapi import APIRouter, BackgroundTasks, Body, Depends, Query, Response, status
++from sqlalchemy.orm import Session
++
++from app.core.auth.deps import get_current_user
++from app.db.database import get_db
++from app.features.inventory.schemas.inventory import (
++    InventoryAdjust,
++    InventoryCategoryCreate,
++    InventoryCategoryOut,
++    InventoryCategoryUpdate,
++    InventoryIssueCreate,
++    InventoryIssueOut,
++    InventoryIssueReturn,
++    InventoryIssueVoid,
++    InventoryItemCreate,
++    InventoryItemOut,
++    InventoryItemUpdate,
++    InventoryMovementOut,
++    InventoryOutstandingOut,
++    InventoryRequestApprove,
++    InventoryRequestCreate,
++    InventoryRequestOut,
++    InventoryRequestReject,
++    InventoryStockIn,
++    InventorySummary,
++    InventoryWriteOff,
++)
++from app.features.inventory.services import InventoryService
++from app.features.user.models.user import User
++from app.models.enums import InvMovementType, InvRequestStatus
++
++router = APIRouter(prefix="/inventory", tags=["Inventory"])
++
++
++@router.get("/categories", response_model=list[InventoryCategoryOut])
++def list_categories(
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return InventoryService(db, current_user).list_categories()
++
++
++@router.post(
++    "/categories",
++    response_model=InventoryCategoryOut,
++    status_code=status.HTTP_201_CREATED,
++)
++def create_category(
++    data: InventoryCategoryCreate,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return InventoryService(db, current_user).create_category(data)
++
++
++@router.patch("/categories/{category_id}", response_model=InventoryCategoryOut)
++def update_category(
++    category_id: int,
++    data: InventoryCategoryUpdate,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return InventoryService(db, current_user).update_category(category_id, data)
++
++
++@router.delete("/categories/{category_id}", status_code=status.HTTP_204_NO_CONTENT)
++def delete_category(
++    category_id: int,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    InventoryService(db, current_user).delete_category(category_id)
++    return Response(status_code=status.HTTP_204_NO_CONTENT)
++
++
++@router.get("/items", response_model=list[InventoryItemOut])
++def list_items(
++    q: str | None = None,
++    category_id: int | None = None,
++    returnable: bool | None = None,
++    low_stock: bool | None = None,
++    available_only: bool = False,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return InventoryService(db, current_user).list_items(
++        q=q,
++        category_id=category_id,
++        returnable=returnable,
++        low_stock=low_stock,
++        available_only=available_only,
++    )
++
++
++@router.post(
++    "/items",
++    response_model=InventoryItemOut,
++    status_code=status.HTTP_201_CREATED,
++)
++def create_item(
++    data: InventoryItemCreate,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return InventoryService(db, current_user).create_item(data)
++
++
++@router.get("/items/{item_id}", response_model=InventoryItemOut)
++def get_item(
++    item_id: int,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return InventoryService(db, current_user).get_item(item_id)
++
++
++@router.patch("/items/{item_id}", response_model=InventoryItemOut)
++def update_item(
++    item_id: int,
++    data: InventoryItemUpdate,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return InventoryService(db, current_user).update_item(item_id, data)
++
++
++@router.delete("/items/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
++def delete_item(
++    item_id: int,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    InventoryService(db, current_user).delete_item(item_id)
++    return Response(status_code=status.HTTP_204_NO_CONTENT)
++
++
++@router.post("/stock-in", response_model=list[InventoryMovementOut])
++def stock_in(
++    data: InventoryStockIn,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return InventoryService(db, current_user).stock_in(data)
++
++
++@router.post("/items/{item_id}/adjust", response_model=InventoryMovementOut)
++def adjust_item(
++    item_id: int,
++    data: InventoryAdjust,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return InventoryService(db, current_user).adjust_item(item_id, data)
++
++
++@router.post("/items/{item_id}/write-off", response_model=InventoryMovementOut)
++def write_off_item(
++    item_id: int,
++    data: InventoryWriteOff,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return InventoryService(db, current_user).write_off_item(item_id, data)
++
++
++@router.get("/movements", response_model=list[InventoryMovementOut])
++def list_movements(
++    item_id: int | None = None,
++    type_filter: InvMovementType | None = Query(None, alias="type"),
++    person_id: int | None = None,
++    date_from: date | None = None,
++    date_to: date | None = None,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return InventoryService(db, current_user).list_movements(
++        item_id=item_id,
++        movement_type=type_filter,
++        person_id=person_id,
++        date_from=date_from,
++        date_to=date_to,
++    )
++
++
++@router.get("/requests", response_model=list[InventoryRequestOut])
++def list_requests(
++    status_filter: InvRequestStatus | None = Query(None, alias="status"),
++    mine: bool | None = None,
++    date_from: date | None = None,
++    date_to: date | None = None,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return InventoryService(db, current_user).list_requests(
++        request_status=status_filter,
++        mine=mine,
++        date_from=date_from,
++        date_to=date_to,
++    )
++
++
++@router.post(
++    "/requests",
++    response_model=InventoryRequestOut,
++    status_code=status.HTTP_201_CREATED,
++)
++def create_request(
++    data: InventoryRequestCreate,
++    background: BackgroundTasks,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return InventoryService(db, current_user).create_request(data, background)
++
++
++@router.get("/requests/{request_id}", response_model=InventoryRequestOut)
++def get_request(
++    request_id: int,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return InventoryService(db, current_user).get_request(request_id)
++
++
++@router.post("/requests/{request_id}/approve", response_model=InventoryRequestOut)
++def approve_request(
++    request_id: int,
++    background: BackgroundTasks,
++    data: InventoryRequestApprove | None = Body(default=None),
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return InventoryService(db, current_user).approve_request(
++        request_id, data, background
++    )
++
++
++@router.post("/requests/{request_id}/reject", response_model=InventoryRequestOut)
++def reject_request(
++    request_id: int,
++    background: BackgroundTasks,
++    data: InventoryRequestReject | None = Body(default=None),
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return InventoryService(db, current_user).reject_request(
++        request_id, data, background
++    )
++
++
++@router.post("/requests/{request_id}/cancel", response_model=InventoryRequestOut)
++def cancel_request(
++    request_id: int,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return InventoryService(db, current_user).cancel_request(request_id)
++
++
++@router.post("/requests/{request_id}/close", response_model=InventoryRequestOut)
++def close_request(
++    request_id: int,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return InventoryService(db, current_user).close_request(request_id)
++
++
++@router.get("/issues", response_model=list[InventoryIssueOut])
++def list_issues(
++    person_id: int | None = None,
++    request_id: int | None = None,
++    date_from: date | None = None,
++    date_to: date | None = None,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return InventoryService(db, current_user).list_issues(
++        person_id=person_id,
++        request_id=request_id,
++        date_from=date_from,
++        date_to=date_to,
++    )
++
++
++@router.post(
++    "/issues",
++    response_model=InventoryIssueOut,
++    status_code=status.HTTP_201_CREATED,
++)
++def create_issue(
++    data: InventoryIssueCreate,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return InventoryService(db, current_user).create_issue(data)
++
++
++@router.get("/issues/{issue_id}", response_model=InventoryIssueOut)
++def get_issue(
++    issue_id: int,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return InventoryService(db, current_user).get_issue(issue_id)
++
++
++@router.post("/issues/{issue_id}/return", response_model=InventoryIssueOut)
++def return_issue(
++    issue_id: int,
++    data: InventoryIssueReturn,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return InventoryService(db, current_user).return_issue(issue_id, data)
++
++
++@router.post("/issues/{issue_id}/void", response_model=InventoryIssueOut)
++def void_issue(
++    issue_id: int,
++    data: InventoryIssueVoid,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return InventoryService(db, current_user).void_issue(issue_id, data)
++
++
++@router.get("/outstanding", response_model=list[InventoryOutstandingOut])
++def outstanding(
++    person_id: int | None = None,
++    item_id: int | None = None,
++    overdue: bool | None = None,
++    mine: bool | None = None,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return InventoryService(db, current_user).outstanding(
++        person_id=person_id,
++        item_id=item_id,
++        overdue=overdue,
++        mine=mine,
++    )
++
++
++@router.get("/summary", response_model=InventorySummary)
++def summary(
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return InventoryService(db, current_user).summary()
+diff --git a/app/features/inventory/schemas/inventory.py b/app/features/inventory/schemas/inventory.py
+new file mode 100644
+index 0000000..92bc7a2
+--- /dev/null
++++ b/app/features/inventory/schemas/inventory.py
+@@ -0,0 +1,335 @@
++from datetime import date, datetime
++
++from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
++
++from app.models.enums import InvMovementType, InvRequestStatus
++
++
++class InventoryCategoryCreate(BaseModel):
++    name: str = Field(min_length=1, max_length=255)
++
++    @field_validator("name")
++    @classmethod
++    def trim_name(cls, value: str) -> str:
++        value = value.strip()
++        if not value:
++            raise ValueError("اسم التصنيف مطلوب.")
++        return value
++
++
++class InventoryCategoryUpdate(BaseModel):
++    name: str | None = Field(None, min_length=1, max_length=255)
++
++    @field_validator("name")
++    @classmethod
++    def trim_name(cls, value: str | None) -> str | None:
++        if value is not None and not value.strip():
++            raise ValueError("اسم التصنيف مطلوب.")
++        return value.strip() if value is not None else None
++
++
++class InventoryCategoryOut(BaseModel):
++    id: int
++    name: str
++    created_at: datetime
++
++
++class InventoryItemCreate(BaseModel):
++    model_config = ConfigDict(extra="forbid")
++
++    name: str = Field(min_length=1, max_length=255)
++    category_id: int | None = None
++    unit: str = Field("قطعة", min_length=1, max_length=80)
++    is_returnable: bool = True
++    low_stock_threshold: int | None = Field(None, ge=0)
++    location: str | None = Field(None, max_length=1000)
++    description: str | None = None
++    initial_qty: int = Field(0, ge=0)
++
++    @field_validator("name", "unit")
++    @classmethod
++    def trim_required_text(cls, value: str) -> str:
++        value = value.strip()
++        if not value:
++            raise ValueError("اسم الصنف والوحدة مطلوبان.")
++        return value
++
++
++class InventoryItemUpdate(BaseModel):
++    model_config = ConfigDict(extra="forbid")
++
++    name: str | None = Field(None, min_length=1, max_length=255)
++    category_id: int | None = None
++    unit: str | None = Field(None, min_length=1, max_length=80)
++    is_returnable: bool | None = None
++    low_stock_threshold: int | None = Field(None, ge=0)
++    location: str | None = Field(None, max_length=1000)
++    description: str | None = None
++
++    @model_validator(mode="after")
++    def validate_nullable_fields(self):
++        for field in ("name", "unit", "is_returnable"):
++            if field in self.model_fields_set and getattr(self, field) is None:
++                raise ValueError(f"الحقل {field} لا يقبل قيمة فارغة.")
++        if self.name is not None:
++            self.name = self.name.strip()
++            if not self.name:
++                raise ValueError("اسم الصنف مطلوب.")
++        if self.unit is not None:
++            self.unit = self.unit.strip()
++            if not self.unit:
++                raise ValueError("الوحدة مطلوبة.")
++        return self
++
++
++class InventoryItemOut(BaseModel):
++    id: int
++    name: str
++    category_id: int | None
++    category_name: str | None
++    unit: str
++    is_returnable: bool
++    low_stock_threshold: int | None
++    location: str | None
++    description: str | None
++    qty_on_hand: int
++    reserved: int
++    available: int
++    is_low: bool
++    is_active: bool
++
++
++class InventoryStockLine(BaseModel):
++    item_id: int
++    qty: int = Field(ge=1)
++
++
++class InventoryStockIn(BaseModel):
++    note: str | None = None
++    lines: list[InventoryStockLine] = Field(min_length=1)
++
++    @model_validator(mode="after")
++    def unique_items(self):
++        ids = [line.item_id for line in self.lines]
++        if len(ids) != len(set(ids)):
++            raise ValueError("لا يمكن تكرار الصنف في الحركة.")
++        return self
++
++
++class InventoryAdjust(BaseModel):
++    new_qty: int = Field(ge=0)
++    reason: str = Field(min_length=1, max_length=4000)
++
++    @field_validator("reason")
++    @classmethod
++    def trim_reason(cls, value: str) -> str:
++        value = value.strip()
++        if not value:
++            raise ValueError("سبب الجرد مطلوب.")
++        return value
++
++
++class InventoryWriteOff(BaseModel):
++    qty: int = Field(ge=1)
++    reason: str = Field(min_length=1, max_length=4000)
++
++    @field_validator("reason")
++    @classmethod
++    def trim_reason(cls, value: str) -> str:
++        value = value.strip()
++        if not value:
++            raise ValueError("سبب الإتلاف مطلوب.")
++        return value
++
++
++class InventoryMovementOut(BaseModel):
++    id: int
++    item_id: int
++    item_name: str
++    type: InvMovementType
++    qty: int
++    person_name: str | None
++    note: str | None
++    created_by_name: str | None
++    created_at: datetime
++    issue_id: int | None
++
++
++class InventoryRequestLineCreate(BaseModel):
++    item_id: int
++    qty: int = Field(ge=1)
++    note: str | None = None
++
++
++class InventoryRequestCreate(BaseModel):
++    class_id: int | None = None
++    needed_date: date | None = None
++    purpose: str | None = None
++    lines: list[InventoryRequestLineCreate] = Field(min_length=1)
++
++    @model_validator(mode="after")
++    def unique_items(self):
++        ids = [line.item_id for line in self.lines]
++        if len(ids) != len(set(ids)):
++            raise ValueError("لا يمكن تكرار الصنف في الطلب.")
++        return self
++
++
++class InventoryRequestApproveLine(BaseModel):
++    line_id: int
++    qty_approved: int = Field(ge=0)
++
++
++class InventoryRequestApprove(BaseModel):
++    lines: list[InventoryRequestApproveLine] | None = None
++
++    @model_validator(mode="after")
++    def unique_lines(self):
++        if self.lines is not None:
++            ids = [line.line_id for line in self.lines]
++            if len(ids) != len(set(ids)):
++                raise ValueError("لا يمكن تكرار سطر الطلب.")
++        return self
++
++
++class InventoryRequestReject(BaseModel):
++    reason: str | None = Field(None, max_length=4000)
++
++
++class InventoryRequestLineOut(BaseModel):
++    id: int
++    item_id: int
++    item_name: str
++    unit: str
++    qty_requested: int
++    qty_approved: int | None
++    qty_issued: int
++    note: str | None
++
++
++class InventoryRequestOut(BaseModel):
++    id: int
++    requested_by: int
++    requested_by_name: str | None
++    class_id: int | None
++    class_name: str | None
++    needed_date: date | None
++    purpose: str | None
++    status: InvRequestStatus
++    reject_reason: str | None
++    requested_at: datetime
++    decided_at: datetime | None
++    decided_by_name: str | None
++    lines: list[InventoryRequestLineOut]
++
++
++class InventoryIssueLineCreate(BaseModel):
++    item_id: int
++    qty: int = Field(ge=1)
++    is_returnable: bool | None = None
++    request_line_id: int | None = None
++
++
++class InventoryIssueCreate(BaseModel):
++    issued_to_person_id: int
++    request_id: int | None = None
++    expected_return_date: date | None = None
++    note: str | None = None
++    lines: list[InventoryIssueLineCreate] = Field(min_length=1)
++
++    @model_validator(mode="after")
++    def unique_items(self):
++        ids = [line.item_id for line in self.lines]
++        if len(ids) != len(set(ids)):
++            raise ValueError("لا يمكن تكرار الصنف في التسليم.")
++        return self
++
++
++class InventoryReturnLine(BaseModel):
++    issue_line_id: int
++    qty_returned: int = Field(0, ge=0)
++    qty_lost: int = Field(0, ge=0)
++    note: str | None = None
++
++    @model_validator(mode="after")
++    def positive_quantity(self):
++        if self.qty_returned + self.qty_lost <= 0:
++            raise ValueError("حدد كمية مرجعة أو مفقودة.")
++        return self
++
++
++class InventoryIssueReturn(BaseModel):
++    returned_by_person_id: int | None = None
++    lines: list[InventoryReturnLine] = Field(min_length=1)
++
++    @model_validator(mode="after")
++    def unique_lines(self):
++        ids = [line.issue_line_id for line in self.lines]
++        if len(ids) != len(set(ids)):
++            raise ValueError("لا يمكن تكرار سطر التسليم.")
++        return self
++
++
++class InventoryIssueVoid(BaseModel):
++    reason: str = Field(min_length=1, max_length=4000)
++
++    @field_validator("reason")
++    @classmethod
++    def trim_reason(cls, value: str) -> str:
++        value = value.strip()
++        if not value:
++            raise ValueError("سبب إلغاء التسليم مطلوب.")
++        return value
++
++
++class InventoryIssueLineOut(BaseModel):
++    id: int
++    item_id: int
++    item_name: str
++    unit: str
++    qty: int
++    is_returnable: bool
++    qty_returned: int
++    qty_lost: int
++    remaining: int
++
++
++class InventoryIssueOut(BaseModel):
++    id: int
++    issued_to_person_id: int
++    person_name: str
++    issued_by_name: str | None
++    issued_at: datetime
++    request_id: int | None
++    expected_return_date: date | None
++    note: str | None
++    voided_at: datetime | None
++    voided_by_name: str | None
++    void_reason: str | None
++    lines: list[InventoryIssueLineOut]
++
++
++class InventoryOutstandingOut(BaseModel):
++    issue_id: int
++    issued_at: datetime
++    person_id: int
++    person_name: str
++    item_id: int
++    item_name: str
++    unit: str
++    qty: int
++    qty_returned: int
++    qty_lost: int
++    remaining: int
++    expected_return_date: date | None
++    is_overdue: bool
++    days_out: int
++
++
++class InventorySummary(BaseModel):
++    items_count: int
++    low_stock_count: int
++    pending_requests: int
++    approved_waiting_issue: int
++    outstanding_lines: int
++    overdue_lines: int
+diff --git a/app/features/inventory/services.py b/app/features/inventory/services.py
+new file mode 100644
+index 0000000..c798028
+--- /dev/null
++++ b/app/features/inventory/services.py
+@@ -0,0 +1,1647 @@
++from __future__ import annotations
++
++from datetime import date, datetime, time, timedelta
++from typing import Any
++from zoneinfo import ZoneInfo
++
++from fastapi import BackgroundTasks, HTTPException
++from sqlalchemy import func, or_
++from sqlalchemy.exc import IntegrityError
++from sqlalchemy.orm import Query, joinedload
++
++from app.config.logger import get_logger
++from app.core.data.base import BaseService
++from app.core.data.common import (
++    commit,
++    deny,
++    ensure_inventory_reader,
++    ensure_inventory_staff,
++    is_inventory_staff,
++    is_unrestricted,
++    scope_church,
++)
++from app.core.notifications.sender import deliver
++from app.db.database import SessionLocal
++from app.features.school_class.models.school_class import SchoolClass
++from app.features.notification.models.notification_inbox import NotificationInbox
++from app.features.notification.models.notification_log import NotificationLog
++from app.features.notification.models.push_device import PushDevice
++from app.features.person.models.person import Person
++from app.features.role.models.role import Role
++from app.features.user.models.user import User
++from app.features.user_assignment.models.user_assignment import UserAssignment
++from app.features.inventory.models.inventory import (
++    InventoryCategory,
++    InventoryIssue,
++    InventoryIssueLine,
++    InventoryItem,
++    InventoryMovement,
++    InventoryRequest,
++    InventoryRequestLine,
++)
++from app.features.inventory.schemas.inventory import (
++    InventoryAdjust,
++    InventoryCategoryCreate,
++    InventoryCategoryUpdate,
++    InventoryIssueCreate,
++    InventoryIssueReturn,
++    InventoryIssueVoid,
++    InventoryItemCreate,
++    InventoryItemUpdate,
++    InventoryRequestApprove,
++    InventoryRequestCreate,
++    InventoryRequestReject,
++    InventoryStockIn,
++    InventoryWriteOff,
++)
++from app.models.enums import InvMovementType, InvRequestStatus
++
++logger = get_logger(__name__)
++CAIRO = ZoneInfo("Africa/Cairo")
++ACTIVE_RESERVATION_STATUS = InvRequestStatus.APPROVED
++
++
++def send_inventory_notification(
++    church_id: int,
++    user_ids: list[int],
++    title: str,
++    body: str,
++    tag: str,
++) -> None:
++    """Write bell messages and push asynchronously; notification errors are nonfatal."""
++    db = SessionLocal()
++    try:
++        user_ids = sorted(set(user_ids))
++        recipients = {
++            user_id
++            for (user_id,) in db.query(User.id)
++            .filter(User.id.in_(user_ids or [-1]), User.church_id == church_id)
++            .all()
++        }
++        if not recipients:
++            return
++        log = NotificationLog(
++            church_id=church_id,
++            kind="inventory",
++            title=title,
++            body=body,
++            link="#/inventory",
++            audience="all",
++        )
++        db.add(log)
++        db.flush()
++        db.add_all(
++            [
++                NotificationInbox(
++                    church_id=church_id,
++                    user_id=user_id,
++                    log_id=log.id,
++                    kind="inventory",
++                    title=title,
++                    body=body,
++                    link="#/inventory",
++                )
++                for user_id in recipients
++            ]
++        )
++        db.commit()
++        devices = (
++            db.query(PushDevice)
++            .filter(
++                PushDevice.church_id == church_id,
++                PushDevice.user_id.in_(recipients),
++            )
++            .all()
++        )
++        sent, failed = deliver(
++            db, devices, title, body, link="#/inventory", tag=tag
++        )
++        log.sent, log.failed = sent, failed
++        db.commit()
++    except Exception:
++        db.rollback()
++        logger.exception("Could not send inventory notification")
++    finally:
++        db.close()
++
++
++class InventoryService(BaseService):
++    def church_id(self) -> int:
++        if is_unrestricted(self.user):
++            selected = getattr(self.user, "selected_church_id", None)
++            if selected is None:
++                deny("اختار الكنيسة أولًا.")
++            return int(selected)
++        if self.user.church_id is None:
++            deny("الحساب غير مرتبط بكنيسة.")
++        return int(self.user.church_id)
++
++    def _ensure_reader(self) -> None:
++        ensure_inventory_reader(self.db, self.user, self.church_id())
++
++    def _ensure_staff(self) -> None:
++        ensure_inventory_staff(self.db, self.user, self.church_id())
++
++    def _notify(
++        self,
++        background: BackgroundTasks | None,
++        user_ids: list[int],
++        title: str,
++        body: str,
++        tag: str,
++    ) -> None:
++        if background is not None and user_ids:
++            background.add_task(
++                send_inventory_notification,
++                self.church_id(),
++                sorted(set(user_ids)),
++                title,
++                body,
++                tag,
++            )
++
++    def _inventory_staff_user_ids(self) -> list[int]:
++        church_id = self.church_id()
++        return [
++            user_id
++            for (user_id,) in (
++                scope_church(
++                    self.db.query(User.id)
++                    .join(
++                        UserAssignment,
++                        UserAssignment.person_id == User.person_id,
++                    )
++                    .join(Role, Role.id == UserAssignment.role_id),
++                    User,
++                    self.user,
++                )
++                .filter(
++                    User.church_id == church_id,
++                    UserAssignment.church_id == church_id,
++                    UserAssignment.is_active.is_(True),
++                    Role.name == "inventory_assistant",
++                )
++                .distinct()
++                .all()
++            )
++        ]
++
++    def _commit_conflict(self, context: str, message: str) -> None:
++        try:
++            self.db.commit()
++        except IntegrityError as exc:
++            self.db.rollback()
++            logger.info("Inventory constraint conflict while %s: %s", context, exc.orig)
++            raise HTTPException(status_code=409, detail=message) from exc
++        except Exception:
++            self.db.rollback()
++            logger.exception("Database error while %s", context)
++            raise HTTPException(
++                status_code=500, detail="حدث خطأ أثناء حفظ بيانات المخزن."
++            ) from None
++
++    def _category(self, category_id: int) -> InventoryCategory:
++        category = (
++            scope_church(
++                self.db.query(InventoryCategory), InventoryCategory, self.user
++            )
++            .filter(
++                InventoryCategory.id == category_id,
++                InventoryCategory.church_id == self.church_id(),
++            )
++            .first()
++        )
++        if category is None:
++            raise HTTPException(status_code=404, detail="التصنيف غير موجود.")
++        return category
++
++    def _item(self, item_id: int, *, active_only: bool = True) -> InventoryItem:
++        query = scope_church(
++            self.db.query(InventoryItem), InventoryItem, self.user
++        ).filter(
++            InventoryItem.id == item_id,
++            InventoryItem.church_id == self.church_id(),
++        )
++        if active_only:
++            query = query.filter(InventoryItem.is_active.is_(True))
++        item = query.first()
++        if item is None:
++            raise HTTPException(status_code=404, detail="الصنف غير موجود.")
++        return item
++
++    def _lock_items(
++        self, item_ids: list[int], *, active_only: bool = True
++    ) -> dict[int, InventoryItem]:
++        wanted = sorted(set(item_ids))
++        if not wanted:
++            return {}
++        query = scope_church(
++            self.db.query(InventoryItem), InventoryItem, self.user
++        ).filter(
++            InventoryItem.id.in_(wanted),
++            InventoryItem.church_id == self.church_id(),
++        )
++        if active_only:
++            query = query.filter(InventoryItem.is_active.is_(True))
++        rows = query.order_by(InventoryItem.id).with_for_update().all()
++        found = {row.id: row for row in rows}
++        if len(found) != len(wanted):
++            raise HTTPException(
++                status_code=404, detail="يوجد صنف غير موجود أو خارج الكنيسة."
++            )
++        return found
++
++    def _reserved_by_items(self, item_ids: list[int]) -> dict[int, int]:
++        if not item_ids:
++            return {}
++        query = (
++            self.db.query(
++                InventoryRequestLine.item_id,
++                func.coalesce(
++                    func.sum(
++                        InventoryRequestLine.qty_approved
++                        - InventoryRequestLine.qty_issued
++                    ),
++                    0,
++                ),
++            )
++            .join(
++                InventoryRequest,
++                InventoryRequest.id == InventoryRequestLine.request_id,
++            )
++        )
++        rows = (
++            scope_church(
++                query, InventoryRequest, self.user
++            )
++            .filter(
++                InventoryRequest.church_id == self.church_id(),
++                InventoryRequest.status == ACTIVE_RESERVATION_STATUS,
++                InventoryRequestLine.item_id.in_(item_ids),
++                InventoryRequestLine.qty_approved > 0,
++            )
++            .group_by(InventoryRequestLine.item_id)
++            .all()
++        )
++        return {int(item_id): int(qty or 0) for item_id, qty in rows}
++
++    def _reserved(self, item_id: int) -> int:
++        return self._reserved_by_items([item_id]).get(item_id, 0)
++
++    @staticmethod
++    def _availability_shortages(
++        items: dict[int, InventoryItem],
++        reserved: dict[int, int],
++        desired: dict[int, int],
++    ) -> list[dict[str, Any]]:
++        shortages = []
++        for item_id, quantity in desired.items():
++            available = items[item_id].qty_on_hand - reserved.get(item_id, 0)
++            if quantity > available:
++                shortages.append(
++                    {
++                        "item_id": item_id,
++                        "item_name": items[item_id].name,
++                        "available": available,
++                        "requested_to_approve": quantity,
++                    }
++                )
++        return shortages
++
++    def _item_data(
++        self, item: InventoryItem, reserved: int, category_name: str | None
++    ) -> dict[str, Any]:
++        return {
++            "id": item.id,
++            "name": item.name,
++            "category_id": item.category_id,
++            "category_name": category_name,
++            "unit": item.unit,
++            "is_returnable": item.is_returnable,
++            "low_stock_threshold": item.low_stock_threshold,
++            "location": item.location,
++            "description": item.description,
++            "qty_on_hand": item.qty_on_hand,
++            "reserved": reserved,
++            "available": item.qty_on_hand - reserved,
++            "is_low": (
++                item.low_stock_threshold is not None
++                and item.qty_on_hand <= item.low_stock_threshold
++            ),
++            "is_active": item.is_active,
++        }
++
++    def _category_names(self, category_ids: list[int]) -> dict[int, str]:
++        if not category_ids:
++            return {}
++        rows = (
++            scope_church(
++                self.db.query(InventoryCategory.id, InventoryCategory.name),
++                InventoryCategory,
++                self.user,
++            )
++            .filter(
++                InventoryCategory.church_id == self.church_id(),
++                InventoryCategory.id.in_(category_ids),
++            )
++            .all()
++        )
++        return {category_id: name for category_id, name in rows}
++
++    def _apply_movement(
++        self,
++        item: InventoryItem,
++        movement_type: InvMovementType,
++        qty: int,
++        *,
++        note: str | None = None,
++        issue_line_id: int | None = None,
++        person_id: int | None = None,
++    ) -> InventoryMovement:
++        if qty == 0:
++            raise HTTPException(status_code=422, detail="كمية الحركة لا يمكن أن تكون صفرًا.")
++        new_balance = item.qty_on_hand + qty
++        if new_balance < 0:
++            raise HTTPException(
++                status_code=409,
++                detail=(
++                    f"الرصيد مش كفاية للصنف «{item.name}»: "
++                    f"المتاح {item.qty_on_hand} والمطلوب {-qty}."
++                ),
++            )
++        item.qty_on_hand = new_balance
++        movement = InventoryMovement(
++            church_id=item.church_id,
++            item_id=item.id,
++            type=movement_type,
++            qty=qty,
++            issue_line_id=issue_line_id,
++            person_id=person_id,
++            note=note,
++            created_by=self.user_id,
++        )
++        self.db.add(movement)
++        return movement
++
++    def _movement_out(self, movement: InventoryMovement) -> dict:
++        issue_id = None
++        if movement.issue_line_id is not None:
++            issue_id = (
++                scope_church(
++                    self.db.query(InventoryIssueLine.issue_id)
++                    .join(
++                        InventoryIssue,
++                        InventoryIssue.id == InventoryIssueLine.issue_id,
++                    ),
++                    InventoryIssue,
++                    self.user,
++                )
++                .filter(
++                    InventoryIssue.church_id == self.church_id(),
++                    InventoryIssueLine.id == movement.issue_line_id,
++                )
++                .scalar()
++            )
++        return {
++            "id": movement.id,
++            "item_id": movement.item_id,
++            "item_name": movement.item.name,
++            "type": movement.type,
++            "qty": movement.qty,
++            "person_name": (
++                movement.person.full_name if movement.person is not None else None
++            ),
++            "note": movement.note,
++            "created_by_name": (
++                movement.creator.display_name if movement.creator is not None else None
++            ),
++            "created_at": movement.created_at,
++            "issue_id": issue_id,
++        }
++
++    # -------------------------------------------------------------- categories
++    def list_categories(self) -> list[dict]:
++        self._ensure_reader()
++        rows = (
++            scope_church(
++                self.db.query(InventoryCategory), InventoryCategory, self.user
++            )
++            .filter(InventoryCategory.church_id == self.church_id())
++            .order_by(InventoryCategory.name, InventoryCategory.id)
++            .all()
++        )
++        return [
++            {"id": row.id, "name": row.name, "created_at": row.created_at}
++            for row in rows
++        ]
++
++    @staticmethod
++    def _category_data(category: InventoryCategory) -> dict:
++        return {
++            "id": category.id,
++            "name": category.name,
++            "created_at": category.created_at,
++        }
++
++    def create_category(self, data: InventoryCategoryCreate) -> dict:
++        self._ensure_staff()
++        category = InventoryCategory(
++            church_id=self.church_id(), name=data.name.strip()
++        )
++        self.db.add(category)
++        self._commit_conflict("create inventory category", "التصنيف موجود بالفعل.")
++        self.db.refresh(category)
++        return self._category_data(category)
++
++    def update_category(
++        self, category_id: int, data: InventoryCategoryUpdate
++    ) -> dict:
++        self._ensure_staff()
++        category = self._category(category_id)
++        if data.name is not None:
++            category.name = data.name.strip()
++        self._commit_conflict("update inventory category", "التصنيف موجود بالفعل.")
++        self.db.refresh(category)
++        return self._category_data(category)
++
++    def delete_category(self, category_id: int) -> None:
++        self._ensure_staff()
++        category = self._category(category_id)
++        used = (
++            scope_church(
++                self.db.query(InventoryItem.id),
++                InventoryItem,
++                self.user,
++            )
++            .filter(
++                InventoryItem.church_id == self.church_id(),
++                InventoryItem.category_id == category.id,
++            )
++            .first()
++        )
++        if used is not None:
++            raise HTTPException(
++                status_code=409,
++                detail="لا يمكن حذف تصنيف مرتبط بأصناف. انقل الأصناف أولًا.",
++            )
++        self.db.delete(category)
++        commit(self.db, f"delete inventory category id={category_id}")
++
++    # ------------------------------------------------------------------- items
++    def _ensure_unique_item_name(
++        self, name: str, *, exclude_id: int | None = None
++    ) -> None:
++        query = scope_church(
++            self.db.query(InventoryItem.id), InventoryItem, self.user
++        ).filter(
++            InventoryItem.church_id == self.church_id(),
++            InventoryItem.is_active.is_(True),
++            func.lower(InventoryItem.name) == name.strip().lower(),
++        )
++        if exclude_id is not None:
++            query = query.filter(InventoryItem.id != exclude_id)
++        if query.first() is not None:
++            raise HTTPException(
++                status_code=409, detail="يوجد صنف نشط بالاسم نفسه."
++            )
++
++    def create_item(self, data: InventoryItemCreate) -> dict:
++        self._ensure_staff()
++        name = data.name.strip()
++        self._ensure_unique_item_name(name)
++        if data.category_id is not None:
++            self._category(data.category_id)
++        item = InventoryItem(
++            church_id=self.church_id(),
++            category_id=data.category_id,
++            name=name,
++            description=data.description,
++            unit=data.unit.strip(),
++            is_returnable=data.is_returnable,
++            low_stock_threshold=data.low_stock_threshold,
++            location=data.location,
++            qty_on_hand=0,
++        )
++        self.db.add(item)
++        try:
++            self.db.flush()
++            if data.initial_qty > 0:
++                self._apply_movement(
++                    item,
++                    InvMovementType.IN,
++                    data.initial_qty,
++                    note="رصيد افتتاحي",
++                )
++            self.db.commit()
++        except IntegrityError as exc:
++            self.db.rollback()
++            raise HTTPException(
++                status_code=409, detail="يوجد صنف نشط بالاسم نفسه."
++            ) from exc
++        except Exception:
++            self.db.rollback()
++            raise
++        self.db.refresh(item)
++        return self._item_detail(item)
++
++    def _item_detail(self, item: InventoryItem) -> dict:
++        reserved = self._reserved(item.id)
++        category_names = self._category_names(
++            [item.category_id] if item.category_id is not None else []
++        )
++        return self._item_data(
++            item, reserved, category_names.get(item.category_id)
++        )
++
++    def list_items(
++        self,
++        *,
++        q: str | None,
++        category_id: int | None,
++        returnable: bool | None,
++        low_stock: bool | None,
++        available_only: bool,
++    ) -> list[dict]:
++        self._ensure_reader()
++        query = scope_church(
++            self.db.query(InventoryItem), InventoryItem, self.user
++        ).filter(
++            InventoryItem.church_id == self.church_id(),
++            InventoryItem.is_active.is_(True),
++        )
++        if q:
++            query = query.filter(InventoryItem.name.ilike(f"%{q.strip()}%"))
++        if category_id is not None:
++            self._category(category_id)
++            query = query.filter(InventoryItem.category_id == category_id)
++        if returnable is not None:
++            query = query.filter(InventoryItem.is_returnable.is_(returnable))
++        items = query.order_by(InventoryItem.name, InventoryItem.id).all()
++        reserved = self._reserved_by_items([item.id for item in items])
++        category_names = self._category_names(
++            [item.category_id for item in items if item.category_id is not None]
++        )
++        result = []
++        for item in items:
++            item_data = self._item_data(
++                item,
++                reserved.get(item.id, 0),
++                category_names.get(item.category_id),
++            )
++            if low_stock is True and not item_data["is_low"]:
++                continue
++            if low_stock is False and item_data["is_low"]:
++                continue
++            if available_only and item_data["available"] <= 0:
++                continue
++            result.append(item_data)
++        return result
++
++    def get_item(self, item_id: int) -> dict:
++        self._ensure_reader()
++        return self._item_detail(self._item(item_id))
++
++    def update_item(self, item_id: int, data: InventoryItemUpdate) -> dict:
++        self._ensure_staff()
++        item = self._item(item_id)
++        fields = data.model_dump(exclude_unset=True)
++        if "name" in fields and fields["name"] is not None:
++            fields["name"] = fields["name"].strip()
++            self._ensure_unique_item_name(fields["name"], exclude_id=item.id)
++        if "category_id" in fields and fields["category_id"] is not None:
++            self._category(fields["category_id"])
++        for field, value in fields.items():
++            if field == "unit" and value is not None:
++                value = value.strip()
++            setattr(item, field, value)
++        self._commit_conflict("update inventory item", "يوجد صنف نشط بالاسم نفسه.")
++        self.db.refresh(item)
++        return self._item_detail(item)
++
++    def delete_item(self, item_id: int) -> None:
++        self._ensure_staff()
++        item = self._lock_items([item_id])[item_id]
++        if self._reserved(item.id) > 0:
++            raise HTTPException(
++                status_code=409,
++                detail="لا يمكن حذف صنف عليه طلبات مقبولة لم تُسلّم بالكامل.",
++            )
++        item.is_active = False
++        commit(self.db, f"soft delete inventory item id={item_id}")
++
++    # ------------------------------------------------------------- stock ledger
++    def stock_in(self, data: InventoryStockIn) -> list[dict]:
++        self._ensure_staff()
++        items = self._lock_items([line.item_id for line in data.lines])
++        movements = [
++            self._apply_movement(
++                items[line.item_id],
++                InvMovementType.IN,
++                line.qty,
++                note=data.note,
++            )
++            for line in data.lines
++        ]
++        self._commit_conflict("inventory stock-in", "تعذر تسجيل حركة المخزون.")
++        for movement in movements:
++            self.db.refresh(movement)
++        return [self._movement_out(row) for row in movements]
++
++    def adjust_item(self, item_id: int, data: InventoryAdjust) -> dict:
++        self._ensure_staff()
++        item = self._lock_items([item_id])[item_id]
++        delta = data.new_qty - item.qty_on_hand
++        if delta == 0:
++            raise HTTPException(
++                status_code=422, detail="الجرد مطابق للرصيد الحالي ولا يحتاج حركة."
++            )
++        movement = self._apply_movement(
++            item, InvMovementType.ADJUST, delta, note=data.reason.strip()
++        )
++        self._commit_conflict("adjust inventory item", "تعذر تسجيل التسوية.")
++        self.db.refresh(movement)
++        return self._movement_out(movement)
++
++    def write_off_item(self, item_id: int, data: InventoryWriteOff) -> dict:
++        self._ensure_staff()
++        item = self._lock_items([item_id])[item_id]
++        movement = self._apply_movement(
++            item,
++            InvMovementType.WRITE_OFF,
++            -data.qty,
++            note=data.reason.strip(),
++        )
++        self._commit_conflict("write off inventory item", "الرصيد مش كفاية للإتلاف.")
++        self.db.refresh(movement)
++        return self._movement_out(movement)
++
++    def list_movements(
++        self,
++        *,
++        item_id: int | None,
++        movement_type: InvMovementType | None,
++        person_id: int | None,
++        date_from: date | None,
++        date_to: date | None,
++    ) -> list[dict]:
++        self._ensure_staff()
++        self._validate_date_range(date_from, date_to)
++        query = scope_church(
++            self.db.query(InventoryMovement)
++            .join(InventoryItem, InventoryItem.id == InventoryMovement.item_id)
++            .options(
++                joinedload(InventoryMovement.item),
++                joinedload(InventoryMovement.person),
++                joinedload(InventoryMovement.creator).joinedload(User.person),
++            ),
++            InventoryMovement,
++            self.user,
++        ).filter(InventoryMovement.church_id == self.church_id())
++        if item_id is not None:
++            self._item(item_id, active_only=False)
++            query = query.filter(InventoryMovement.item_id == item_id)
++        if movement_type is not None:
++            query = query.filter(InventoryMovement.type == movement_type)
++        if person_id is not None:
++            self._person(person_id)
++            query = query.filter(InventoryMovement.person_id == person_id)
++        if date_from is not None:
++            query = query.filter(
++                InventoryMovement.created_at >= self._day_start(date_from)
++            )
++        if date_to is not None:
++            query = query.filter(
++                InventoryMovement.created_at < self._day_start(date_to + timedelta(days=1))
++            )
++        rows = query.order_by(
++            InventoryMovement.created_at.desc(), InventoryMovement.id.desc()
++        ).all()
++        return [self._movement_out(row) for row in rows]
++
++    def _person(self, person_id: int) -> Person:
++        person = (
++            scope_church(self.db.query(Person), Person, self.user)
++            .filter(Person.id == person_id, Person.church_id == self.church_id())
++            .first()
++        )
++        if person is None:
++            raise HTTPException(status_code=404, detail="الشخص غير موجود في الكنيسة.")
++        return person
++
++    @staticmethod
++    def _day_start(day: date) -> datetime:
++        return datetime.combine(day, time.min, tzinfo=CAIRO)
++
++    @staticmethod
++    def _validate_date_range(
++        date_from: date | None, date_to: date | None
++    ) -> None:
++        if date_from is not None and date_to is not None and date_from > date_to:
++            raise HTTPException(
++                status_code=422,
++                detail="تاريخ البداية لا يمكن أن يكون بعد تاريخ النهاية.",
++            )
++
++    # ---------------------------------------------------------------- requests
++    def _request_query(self) -> Query:
++        return scope_church(
++            self.db.query(InventoryRequest)
++            .options(
++                joinedload(InventoryRequest.requester).joinedload(User.person),
++                joinedload(InventoryRequest.decider).joinedload(User.person),
++                joinedload(InventoryRequest.class_),
++                joinedload(InventoryRequest.lines)
++                .joinedload(InventoryRequestLine.item),
++            ),
++            InventoryRequest,
++            self.user,
++        ).filter(InventoryRequest.church_id == self.church_id())
++
++    def _request(self, request_id: int) -> InventoryRequest:
++        request = (
++            self._request_query()
++            .filter(InventoryRequest.id == request_id)
++            .first()
++        )
++        if request is None:
++            raise HTTPException(status_code=404, detail="الطلب غير موجود.")
++        return request
++
++    def _lock_request(self, request_id: int) -> InventoryRequest:
++        request = (
++            scope_church(
++                self.db.query(InventoryRequest), InventoryRequest, self.user
++            )
++            .filter(
++                InventoryRequest.id == request_id,
++                InventoryRequest.church_id == self.church_id(),
++            )
++            .with_for_update()
++            .first()
++        )
++        if request is None:
++            raise HTTPException(status_code=404, detail="الطلب غير موجود.")
++        return request
++
++    def _request_lines_query(self, request_id: int) -> Query:
++        return scope_church(
++            self.db.query(InventoryRequestLine)
++            .join(
++                InventoryRequest,
++                InventoryRequest.id == InventoryRequestLine.request_id,
++            ),
++            InventoryRequest,
++            self.user,
++        ).filter(
++            InventoryRequest.id == request_id,
++            InventoryRequest.church_id == self.church_id(),
++        )
++
++    def _issue_lines_query(self, issue_id: int) -> Query:
++        return scope_church(
++            self.db.query(InventoryIssueLine)
++            .join(
++                InventoryIssue,
++                InventoryIssue.id == InventoryIssueLine.issue_id,
++            ),
++            InventoryIssue,
++            self.user,
++        ).filter(
++            InventoryIssue.id == issue_id,
++            InventoryIssue.church_id == self.church_id(),
++        )
++
++    def _request_out(self, request: InventoryRequest) -> dict:
++        return {
++            "id": request.id,
++            "requested_by": request.requested_by,
++            "requested_by_name": (
++                request.requester.display_name if request.requester is not None else None
++            ),
++            "class_id": request.class_id,
++            "class_name": request.class_.name if request.class_ is not None else None,
++            "needed_date": request.needed_date,
++            "purpose": request.purpose,
++            "status": request.status,
++            "reject_reason": request.reject_reason,
++            "requested_at": request.requested_at,
++            "decided_at": request.decided_at,
++            "decided_by_name": (
++                request.decider.display_name if request.decider is not None else None
++            ),
++            "lines": [
++                {
++                    "id": line.id,
++                    "item_id": line.item_id,
++                    "item_name": line.item.name,
++                    "unit": line.item.unit,
++                    "qty_requested": line.qty_requested,
++                    "qty_approved": line.qty_approved,
++                    "qty_issued": line.qty_issued,
++                    "note": line.note,
++                }
++                for line in request.lines
++            ],
++        }
++
++    def list_requests(
++        self,
++        *,
++        request_status: InvRequestStatus | None,
++        mine: bool | None,
++        date_from: date | None,
++        date_to: date | None,
++    ) -> list[dict]:
++        self._ensure_reader()
++        self._validate_date_range(date_from, date_to)
++        staff = is_inventory_staff(self.db, self.user, self.church_id())
++        query = self._request_query()
++        if request_status is not None:
++            query = query.filter(InventoryRequest.status == request_status)
++        if not staff or mine is True:
++            query = query.filter(InventoryRequest.requested_by == self.user_id)
++        if date_from is not None:
++            query = query.filter(
++                InventoryRequest.requested_at >= self._day_start(date_from)
++            )
++        if date_to is not None:
++            query = query.filter(
++                InventoryRequest.requested_at
++                < self._day_start(date_to + timedelta(days=1))
++            )
++        rows = query.order_by(
++            InventoryRequest.requested_at.desc(), InventoryRequest.id.desc()
++        ).all()
++        return [self._request_out(row) for row in rows]
++
++    def get_request(self, request_id: int) -> dict:
++        self._ensure_reader()
++        request = self._request(request_id)
++        if (
++            not is_inventory_staff(self.db, self.user, request.church_id)
++            and request.requested_by != self.user_id
++        ):
++            raise HTTPException(status_code=404, detail="الطلب غير موجود.")
++        return self._request_out(request)
++
++    def create_request(
++        self,
++        data: InventoryRequestCreate,
++        background: BackgroundTasks | None = None,
++    ) -> dict:
++        self._ensure_reader()
++        if data.class_id is not None:
++            school_class = (
++                scope_church(self.db.query(SchoolClass), SchoolClass, self.user)
++                .filter(
++                    SchoolClass.id == data.class_id,
++                    SchoolClass.church_id == self.church_id(),
++                )
++                .first()
++            )
++            if school_class is None:
++                raise HTTPException(status_code=404, detail="الفصل غير موجود.")
++        items = self._lock_items([line.item_id for line in data.lines])
++        reserved = self._reserved_by_items(list(items))
++        for line in data.lines:
++            item = items[line.item_id]
++            available = item.qty_on_hand - reserved.get(item.id, 0)
++            if line.qty > available:
++                raise HTTPException(
++                    status_code=422,
++                    detail=(
++                        f"الكمية المطلوبة من «{item.name}» أكبر من المتاح "
++                        f"({available} {item.unit})."
++                    ),
++                )
++        request = InventoryRequest(
++            church_id=self.church_id(),
++            requested_by=self.user_id,
++            class_id=data.class_id,
++            needed_date=data.needed_date,
++            purpose=data.purpose,
++            status=InvRequestStatus.PENDING,
++        )
++        self.db.add(request)
++        self.db.flush()
++        for line in data.lines:
++            self.db.add(
++                InventoryRequestLine(
++                    request_id=request.id,
++                    item_id=line.item_id,
++                    qty_requested=line.qty,
++                    note=line.note,
++                )
++            )
++        self._commit_conflict("create inventory request", "تعذر إنشاء الطلب.")
++        request = self._request(request.id)
++        self._notify(
++            background,
++            self._inventory_staff_user_ids(),
++            "طلب جديد من مخزن وسائل الإيضاح",
++            f"لديك طلب جديد رقم {request.id}.",
++            f"inventory-request-{request.id}",
++        )
++        return self._request_out(request)
++
++    def approve_request(
++        self,
++        request_id: int,
++        data: InventoryRequestApprove | None,
++        background: BackgroundTasks | None = None,
++    ) -> dict:
++        self._ensure_staff()
++        initial = self._request(request_id)
++        items = self._lock_items([line.item_id for line in initial.lines])
++        request = self._lock_request(request_id)
++        if request.status != InvRequestStatus.PENDING:
++            raise HTTPException(
++                status_code=409, detail="لا يمكن قبول الطلب في حالته الحالية."
++            )
++        lines = (
++            self._request_lines_query(request.id)
++            .order_by(InventoryRequestLine.item_id, InventoryRequestLine.id)
++            .with_for_update()
++            .all()
++        )
++        requested_values = {
++            row.line_id: row.qty_approved for row in data.lines
++        } if data is not None and data.lines is not None else {}
++        line_ids = {line.id for line in lines}
++        if any(line_id not in line_ids for line_id in requested_values):
++            raise HTTPException(status_code=422, detail="سطر الطلب غير تابع لهذا الطلب.")
++        desired: dict[int, int] = {}
++        for line in lines:
++            quantity = requested_values.get(line.id, line.qty_requested)
++            if quantity > line.qty_requested:
++                raise HTTPException(
++                    status_code=422,
++                    detail=f"الكمية المقبولة لا يمكن أن تتجاوز المطلوبة للصنف رقم {line.item_id}.",
++                )
++            desired[line.item_id] = desired.get(line.item_id, 0) + quantity
++        reserved = self._reserved_by_items(list(items))
++        shortages = self._availability_shortages(items, reserved, desired)
++        if shortages:
++            raise HTTPException(
++                status_code=409,
++                detail={"message": "الرصيد المتاح لا يكفي لقبول الطلب.", "shortages": shortages},
++            )
++        for line in lines:
++            line.qty_approved = requested_values.get(line.id, line.qty_requested)
++        request.status = (
++            InvRequestStatus.APPROVED
++            if any(line.qty_approved and line.qty_approved > 0 for line in lines)
++            else InvRequestStatus.REJECTED
++        )
++        request.decided_at = datetime.now(CAIRO)
++        request.decided_by = self.user_id
++        request.reject_reason = (
++            "تم رفض جميع الأصناف."
++            if request.status == InvRequestStatus.REJECTED
++            else None
++        )
++        self._commit_conflict("approve inventory request", "تعذر قبول الطلب.")
++        self._notify(
++            background,
++            [request.requested_by],
++            "تم تحديث طلب المخزن",
++            f"تم اتخاذ قرار بشأن طلبك رقم {request.id}.",
++            f"inventory-request-{request.id}",
++        )
++        return self._request_out(self._request(request.id))
++
++    def reject_request(
++        self,
++        request_id: int,
++        data: InventoryRequestReject | None,
++        background: BackgroundTasks | None = None,
++    ) -> dict:
++        self._ensure_staff()
++        request = self._lock_request(request_id)
++        if request.status != InvRequestStatus.PENDING:
++            raise HTTPException(
++                status_code=409, detail="لا يمكن رفض الطلب في حالته الحالية."
++            )
++        request.status = InvRequestStatus.REJECTED
++        request.reject_reason = data.reason.strip() if data and data.reason else None
++        request.decided_at = datetime.now(CAIRO)
++        request.decided_by = self.user_id
++        self._commit_conflict("reject inventory request", "تعذر رفض الطلب.")
++        self._notify(
++            background,
++            [request.requested_by],
++            "تم رفض طلب المخزن",
++            f"تم رفض طلبك رقم {request.id}.",
++            f"inventory-request-{request.id}",
++        )
++        return self._request_out(self._request(request.id))
++
++    def cancel_request(self, request_id: int) -> dict:
++        self._ensure_reader()
++        request = self._lock_request(request_id)
++        staff = is_inventory_staff(self.db, self.user, request.church_id)
++        if not staff and request.requested_by != self.user_id:
++            raise HTTPException(status_code=404, detail="الطلب غير موجود.")
++        if request.status not in (
++            InvRequestStatus.PENDING,
++            InvRequestStatus.APPROVED,
++        ):
++            raise HTTPException(
++                status_code=409, detail="لا يمكن إلغاء الطلب في حالته الحالية."
++            )
++        request_lines = self._request_lines_query(request.id).all()
++        if request.status == InvRequestStatus.APPROVED and any(
++            line.qty_issued > 0 for line in request_lines
++        ):
++            raise HTTPException(
++                status_code=409,
++                detail="لا يمكن إلغاء طلب تم تسليم جزء منه أو كله.",
++            )
++        request.status = InvRequestStatus.CANCELLED
++        request.decided_at = datetime.now(CAIRO)
++        request.decided_by = self.user_id if staff else None
++        commit(self.db, f"cancel inventory request id={request_id}")
++        return self._request_out(self._request(request.id))
++
++    def close_request(self, request_id: int) -> dict:
++        self._ensure_staff()
++        request = self._lock_request(request_id)
++        if request.status != InvRequestStatus.APPROVED:
++            raise HTTPException(
++                status_code=409, detail="لا يمكن إغلاق الطلب في حالته الحالية."
++            )
++        request.status = InvRequestStatus.COMPLETED
++        request.decided_at = datetime.now(CAIRO)
++        request.decided_by = self.user_id
++        commit(self.db, f"close inventory request id={request_id}")
++        return self._request_out(self._request(request.id))
++
++    @staticmethod
++    def _complete_request_if_issued(request: InventoryRequest) -> None:
++        approved_lines = [
++            line
++            for line in request.lines
++            if line.qty_approved is not None and line.qty_approved > 0
++        ]
++        if (
++            request.status == InvRequestStatus.APPROVED
++            and approved_lines
++            and all(line.qty_issued >= line.qty_approved for line in approved_lines)
++        ):
++            request.status = InvRequestStatus.COMPLETED
++
++    @staticmethod
++    def _assert_issue_voidable(lines: list[InventoryIssueLine]) -> None:
++        if any(line.qty_returned or line.qty_lost for line in lines):
++            raise HTTPException(
++                status_code=409,
++                detail="لا يمكن إلغاء التسليم بعد تسجيل استرجاع أو فقد.",
++            )
++
++    # ------------------------------------------------------------------ issues
++    def _issue_query(self) -> Query:
++        return scope_church(
++            self.db.query(InventoryIssue)
++            .options(
++                joinedload(InventoryIssue.recipient),
++                joinedload(InventoryIssue.issuer).joinedload(User.person),
++                joinedload(InventoryIssue.voider).joinedload(User.person),
++                joinedload(InventoryIssue.lines).joinedload(InventoryIssueLine.item),
++            ),
++            InventoryIssue,
++            self.user,
++        ).filter(InventoryIssue.church_id == self.church_id())
++
++    def _issue(self, issue_id: int) -> InventoryIssue:
++        issue = (
++            self._issue_query().filter(InventoryIssue.id == issue_id).first()
++        )
++        if issue is None:
++            raise HTTPException(status_code=404, detail="سجل التسليم غير موجود.")
++        return issue
++
++    def _issue_out(self, issue: InventoryIssue) -> dict:
++        return {
++            "id": issue.id,
++            "issued_to_person_id": issue.issued_to_person_id,
++            "person_name": issue.recipient.full_name,
++            "issued_by_name": (
++                issue.issuer.display_name if issue.issuer is not None else None
++            ),
++            "issued_at": issue.issued_at,
++            "request_id": issue.request_id,
++            "expected_return_date": issue.expected_return_date,
++            "note": issue.note,
++            "voided_at": issue.voided_at,
++            "voided_by_name": (
++                issue.voider.display_name if issue.voider is not None else None
++            ),
++            "void_reason": issue.void_reason,
++            "lines": [
++                {
++                    "id": line.id,
++                    "item_id": line.item_id,
++                    "item_name": line.item.name,
++                    "unit": line.item.unit,
++                    "qty": line.qty,
++                    "is_returnable": line.is_returnable,
++                    "qty_returned": line.qty_returned,
++                    "qty_lost": line.qty_lost,
++                    "remaining": line.qty - line.qty_returned - line.qty_lost,
++                }
++                for line in issue.lines
++            ],
++        }
++
++    def _ensure_non_boy_assignment(self, person_id: int) -> None:
++        assignment = (
++            scope_church(
++                self.db.query(UserAssignment.id)
++                .join(Role, Role.id == UserAssignment.role_id),
++                UserAssignment,
++                self.user,
++            )
++            .filter(
++                UserAssignment.person_id == person_id,
++                UserAssignment.church_id == self.church_id(),
++                UserAssignment.is_active.is_(True),
++                Role.name != "BOY",
++            )
++            .first()
++        )
++        if assignment is None:
++            raise HTTPException(
++                status_code=422,
++                detail="المستلم يجب أن يكون خادمًا أو أمينًا له تعيين نشط بالكنيسة.",
++            )
++
++    def list_issues(
++        self,
++        *,
++        person_id: int | None,
++        request_id: int | None,
++        date_from: date | None,
++        date_to: date | None,
++    ) -> list[dict]:
++        self._ensure_staff()
++        self._validate_date_range(date_from, date_to)
++        query = self._issue_query()
++        if person_id is not None:
++            self._person(person_id)
++            query = query.filter(InventoryIssue.issued_to_person_id == person_id)
++        if request_id is not None:
++            request = self._request(request_id)
++            query = query.filter(InventoryIssue.request_id == request.id)
++        if date_from is not None:
++            query = query.filter(
++                InventoryIssue.issued_at >= self._day_start(date_from)
++            )
++        if date_to is not None:
++            query = query.filter(
++                InventoryIssue.issued_at
++                < self._day_start(date_to + timedelta(days=1))
++            )
++        rows = query.order_by(
++            InventoryIssue.issued_at.desc(), InventoryIssue.id.desc()
++        ).all()
++        return [self._issue_out(row) for row in rows]
++
++    def get_issue(self, issue_id: int) -> dict:
++        self._ensure_staff()
++        return self._issue_out(self._issue(issue_id))
++
++    def create_issue(
++        self, data: InventoryIssueCreate
++    ) -> dict:
++        self._ensure_staff()
++        recipient = self._person(data.issued_to_person_id)
++        self._ensure_non_boy_assignment(recipient.id)
++        today = datetime.now(CAIRO).date()
++        if data.expected_return_date is not None and data.expected_return_date < today:
++            raise HTTPException(
++                status_code=422,
++                detail="تاريخ الإرجاع المتوقع لا يمكن أن يكون قبل النهارده.",
++            )
++
++        initial_request = (
++            self._request(data.request_id) if data.request_id is not None else None
++        )
++        if initial_request is not None and initial_request.status != InvRequestStatus.APPROVED:
++            raise HTTPException(
++                status_code=409, detail="لا يمكن التسليم إلا من طلب مقبول."
++            )
++        items = self._lock_items([line.item_id for line in data.lines])
++
++        request = None
++        request_lines: dict[int, InventoryRequestLine] = {}
++        if data.request_id is not None:
++            request = (
++                scope_church(
++                    self.db.query(InventoryRequest),
++                    InventoryRequest,
++                    self.user,
++                )
++                .filter(
++                    InventoryRequest.id == data.request_id,
++                    InventoryRequest.church_id == self.church_id(),
++                )
++                .with_for_update()
++                .first()
++            )
++            if request is None:
++                raise HTTPException(status_code=404, detail="الطلب غير موجود.")
++            if request.status != InvRequestStatus.APPROVED:
++                raise HTTPException(
++                    status_code=409, detail="لا يمكن التسليم إلا من طلب مقبول."
++                )
++            request_rows = (
++                self._request_lines_query(request.id)
++                .order_by(InventoryRequestLine.item_id, InventoryRequestLine.id)
++                .with_for_update()
++                .all()
++            )
++            request_lines = {row.item_id: row for row in request_rows}
++
++        line_data: list[tuple[Any, InventoryItem, InventoryRequestLine | None]] = []
++        reserved = self._reserved_by_items(list(items))
++        for line in data.lines:
++            item = items[line.item_id]
++            request_line = None
++            if request is not None:
++                request_line = request_lines.get(line.item_id)
++                if (
++                    request_line is None
++                    or (
++                        line.request_line_id is not None
++                        and request_line.id != line.request_line_id
++                    )
++                ):
++                    raise HTTPException(
++                        status_code=422,
++                        detail=f"سطر الصنف «{item.name}» غير تابع للطلب.",
++                    )
++                approved = request_line.qty_approved or 0
++                if line.qty > approved - request_line.qty_issued:
++                    raise HTTPException(
++                        status_code=409,
++                        detail=(
++                            f"الكمية المتبقية في طلب الصنف «{item.name}» "
++                            f"هي {max(approved - request_line.qty_issued, 0)}."
++                        ),
++                    )
++                if line.qty > item.qty_on_hand:
++                    raise HTTPException(
++                        status_code=409,
++                        detail=f"الرصيد مش كفاية للصنف «{item.name}».",
++                    )
++            else:
++                if line.request_line_id is not None:
++                    raise HTTPException(
++                        status_code=422,
++                        detail="لا يمكن ربط سطر طلب بتسليم مباشر.",
++                    )
++                available = item.qty_on_hand - reserved.get(item.id, 0)
++                if line.qty > available:
++                    raise HTTPException(
++                        status_code=409,
++                        detail=(
++                            f"الرصيد المتاح للصنف «{item.name}» بعد حجز الطلبات "
++                            f"هو {available}."
++                        ),
++                    )
++            line_data.append((line, item, request_line))
++
++        issue = InventoryIssue(
++            church_id=self.church_id(),
++            issued_to_person_id=recipient.id,
++            issued_by=self.user_id,
++            request_id=request.id if request is not None else None,
++            expected_return_date=data.expected_return_date,
++            note=data.note,
++        )
++        self.db.add(issue)
++        self.db.flush()
++        for line, item, request_line in line_data:
++            issue_line = InventoryIssueLine(
++                issue_id=issue.id,
++                item_id=item.id,
++                request_line_id=request_line.id if request_line is not None else None,
++                qty=line.qty,
++                is_returnable=(
++                    item.is_returnable
++                    if line.is_returnable is None
++                    else line.is_returnable
++                ),
++            )
++            self.db.add(issue_line)
++            self.db.flush()
++            self._apply_movement(
++                item,
++                InvMovementType.OUT,
++                -line.qty,
++                note=data.note,
++                issue_line_id=issue_line.id,
++                person_id=recipient.id,
++            )
++            if request_line is not None:
++                request_line.qty_issued += line.qty
++        if request is not None:
++            self._complete_request_if_issued(request)
++        self._commit_conflict(
++            "create inventory issue",
++            "الرصيد مش كفاية أو تغيرت حالة الطلب أثناء التسليم.",
++        )
++        return self._issue_out(self._issue(issue.id))
++
++    def return_issue(
++        self, issue_id: int, data: InventoryIssueReturn
++    ) -> dict:
++        self._ensure_staff()
++        initial = self._issue(issue_id)
++        item_ids = [line.item_id for line in initial.lines]
++        items = self._lock_items(item_ids, active_only=False)
++        issue = (
++            scope_church(
++                self.db.query(InventoryIssue),
++                InventoryIssue,
++                self.user,
++            )
++            .filter(
++                InventoryIssue.id == issue_id,
++                InventoryIssue.church_id == self.church_id(),
++            )
++            .with_for_update()
++            .first()
++        )
++        if issue is None:
++            raise HTTPException(status_code=404, detail="سجل التسليم غير موجود.")
++        if issue.voided_at is not None:
++            raise HTTPException(status_code=409, detail="التسليم ملغي بالفعل.")
++        lines = (
++            self._issue_lines_query(issue.id)
++            .order_by(InventoryIssueLine.item_id, InventoryIssueLine.id)
++            .with_for_update()
++            .all()
++        )
++        by_id = {line.id: line for line in lines}
++        if data.returned_by_person_id is not None:
++            returner = self._person(data.returned_by_person_id)
++            self._ensure_non_boy_assignment(returner.id)
++            returned_by = returner.id
++        else:
++            returned_by = issue.issued_to_person_id
++        for entry in data.lines:
++            line = by_id.get(entry.issue_line_id)
++            if line is None:
++                raise HTTPException(
++                    status_code=404, detail="سطر التسليم غير موجود."
++                )
++            if not line.is_returnable:
++                raise HTTPException(
++                    status_code=409, detail="هذا الصنف غير قابل للاسترجاع."
++                )
++            remaining = line.qty - line.qty_returned - line.qty_lost
++            quantity = entry.qty_returned + entry.qty_lost
++            if quantity > remaining:
++                raise HTTPException(
++                    status_code=409,
++                    detail=f"المتبقي للسطر {line.id} هو {remaining} فقط.",
++                )
++            line.qty_returned += entry.qty_returned
++            line.qty_lost += entry.qty_lost
++            if entry.qty_returned:
++                self._apply_movement(
++                    items[line.item_id],
++                    InvMovementType.RETURN,
++                    entry.qty_returned,
++                    note=entry.note,
++                    issue_line_id=line.id,
++                    person_id=returned_by,
++                )
++        self._commit_conflict("return inventory issue", "تعذر تسجيل الاستلام.")
++        return self._issue_out(self._issue(issue.id))
++
++    def void_issue(self, issue_id: int, data: InventoryIssueVoid) -> dict:
++        self._ensure_staff()
++        initial = self._issue(issue_id)
++        items = self._lock_items(
++            [line.item_id for line in initial.lines], active_only=False
++        )
++        issue = (
++            scope_church(
++                self.db.query(InventoryIssue),
++                InventoryIssue,
++                self.user,
++            )
++            .filter(
++                InventoryIssue.id == issue_id,
++                InventoryIssue.church_id == self.church_id(),
++            )
++            .with_for_update()
++            .first()
++        )
++        if issue is None:
++            raise HTTPException(status_code=404, detail="سجل التسليم غير موجود.")
++        if issue.voided_at is not None:
++            raise HTTPException(status_code=409, detail="التسليم ملغي بالفعل.")
++        lines = (
++            self._issue_lines_query(issue.id)
++            .order_by(InventoryIssueLine.item_id, InventoryIssueLine.id)
++            .with_for_update()
++            .all()
++        )
++        self._assert_issue_voidable(lines)
++        for line in lines:
++            self._apply_movement(
++                items[line.item_id],
++                InvMovementType.IN,
++                line.qty,
++                note=f"إلغاء تسليم: {data.reason.strip()}",
++                issue_line_id=line.id,
++                person_id=issue.issued_to_person_id,
++            )
++            if line.request_line_id is not None:
++                request_line = (
++                    self._request_lines_query(issue.request_id)
++                    .filter(InventoryRequestLine.id == line.request_line_id)
++                    .with_for_update()
++                    .first()
++                )
++                if request_line is not None:
++                    request_line.qty_issued = max(
++                        0, request_line.qty_issued - line.qty
++                    )
++        if issue.request_id is not None:
++            request = (
++                scope_church(
++                    self.db.query(InventoryRequest),
++                    InventoryRequest,
++                    self.user,
++                )
++                .filter(
++                    InventoryRequest.id == issue.request_id,
++                    InventoryRequest.church_id == self.church_id(),
++                )
++                .with_for_update()
++                .first()
++            )
++            if (
++                request is not None
++                and request.status == InvRequestStatus.COMPLETED
++            ):
++                request.status = InvRequestStatus.APPROVED
++                request.decided_at = datetime.now(CAIRO)
++                request.decided_by = self.user_id
++        issue.voided_at = datetime.now(CAIRO)
++        issue.voided_by = self.user_id
++        issue.void_reason = data.reason.strip()
++        self._commit_conflict("void inventory issue", "تعذر إلغاء التسليم.")
++        return self._issue_out(self._issue(issue.id))
++
++    def outstanding(
++        self,
++        *,
++        person_id: int | None,
++        item_id: int | None,
++        overdue: bool | None,
++        mine: bool | None,
++    ) -> list[dict]:
++        self._ensure_reader()
++        staff = is_inventory_staff(self.db, self.user, self.church_id())
++        if item_id is not None:
++            self._item(item_id, active_only=False)
++        query = (
++            self.db.query(InventoryIssueLine, InventoryIssue, InventoryItem, Person)
++            .join(InventoryIssue, InventoryIssue.id == InventoryIssueLine.issue_id)
++            .join(InventoryItem, InventoryItem.id == InventoryIssueLine.item_id)
++            .join(Person, Person.id == InventoryIssue.issued_to_person_id)
++        )
++        query = scope_church(query, InventoryIssue, self.user).filter(
++            InventoryIssue.church_id == self.church_id(),
++            InventoryIssue.voided_at.is_(None),
++            InventoryIssueLine.is_returnable.is_(True),
++            InventoryIssueLine.qty > (
++                InventoryIssueLine.qty_returned + InventoryIssueLine.qty_lost
++            ),
++        )
++        if not staff:
++            if self.user.person_id is None:
++                return []
++            if person_id is not None and person_id != self.user.person_id:
++                raise HTTPException(status_code=404, detail="سجلات الاسترجاع غير موجودة.")
++            query = query.filter(
++                InventoryIssue.issued_to_person_id == self.user.person_id
++            )
++        elif person_id is not None:
++            self._person(person_id)
++            query = query.filter(InventoryIssue.issued_to_person_id == person_id)
++        if mine is True and self.user.person_id is not None:
++            query = query.filter(
++                InventoryIssue.issued_to_person_id == self.user.person_id
++            )
++        if item_id is not None:
++            query = query.filter(InventoryIssueLine.item_id == item_id)
++        today = datetime.now(CAIRO).date()
++        if overdue is True:
++            query = query.filter(InventoryIssue.expected_return_date < today)
++        elif overdue is False:
++            query = query.filter(
++                or_(
++                    InventoryIssue.expected_return_date.is_(None),
++                    InventoryIssue.expected_return_date >= today,
++                )
++            )
++        rows = query.order_by(
++            InventoryIssue.expected_return_date.asc().nulls_last(),
++            InventoryIssue.issued_at.asc(),
++            InventoryIssueLine.id.asc(),
++        ).all()
++        result = []
++        for line, issue, item, person in rows:
++            remaining = line.qty - line.qty_returned - line.qty_lost
++            is_overdue = (
++                issue.expected_return_date is not None
++                and issue.expected_return_date < today
++            )
++            result.append(
++                {
++                    "issue_id": issue.id,
++                    "issued_at": issue.issued_at,
++                    "person_id": person.id,
++                    "person_name": person.full_name,
++                    "item_id": item.id,
++                    "item_name": item.name,
++                    "unit": item.unit,
++                    "qty": line.qty,
++                    "qty_returned": line.qty_returned,
++                    "qty_lost": line.qty_lost,
++                    "remaining": remaining,
++                    "expected_return_date": issue.expected_return_date,
++                    "is_overdue": is_overdue,
++                    "days_out": max((today - issue.issued_at.astimezone(CAIRO).date()).days, 0),
++                }
++            )
++        return result
++
++    def summary(self) -> dict:
++        self._ensure_staff()
++        church_id = self.church_id()
++        items = scope_church(
++            self.db.query(InventoryItem), InventoryItem, self.user
++        ).filter(
++            InventoryItem.church_id == church_id,
++            InventoryItem.is_active.is_(True),
++        )
++        items_count = items.count()
++        low_stock_count = items.filter(
++            InventoryItem.low_stock_threshold.is_not(None),
++            InventoryItem.qty_on_hand <= InventoryItem.low_stock_threshold,
++        ).count()
++        requests = scope_church(
++            self.db.query(InventoryRequest), InventoryRequest, self.user
++        ).filter(InventoryRequest.church_id == church_id)
++        pending_requests = requests.filter(
++            InventoryRequest.status == InvRequestStatus.PENDING
++        ).count()
++        approved_waiting_issue = (
++            self.db.query(func.count(func.distinct(InventoryRequest.id)))
++            .join(
++                InventoryRequestLine,
++                InventoryRequestLine.request_id == InventoryRequest.id,
++            )
++        )
++        approved_waiting_issue = scope_church(
++            approved_waiting_issue, InventoryRequest, self.user
++        ).filter(
++            InventoryRequest.church_id == church_id,
++            InventoryRequest.status == InvRequestStatus.APPROVED,
++            InventoryRequestLine.qty_approved > InventoryRequestLine.qty_issued,
++        ).scalar() or 0
++        outstanding_query = (
++            self.db.query(InventoryIssueLine.id, InventoryIssue.expected_return_date)
++            .join(InventoryIssue, InventoryIssue.id == InventoryIssueLine.issue_id)
++        )
++        outstanding_query = scope_church(
++            outstanding_query, InventoryIssue, self.user
++        ).filter(
++            InventoryIssue.church_id == church_id,
++            InventoryIssue.voided_at.is_(None),
++            InventoryIssueLine.is_returnable.is_(True),
++            InventoryIssueLine.qty
++            > InventoryIssueLine.qty_returned + InventoryIssueLine.qty_lost,
++        )
++        today = datetime.now(CAIRO).date()
++        outstanding_lines = outstanding_query.count()
++        overdue_lines = outstanding_query.filter(
++            InventoryIssue.expected_return_date < today
++        ).count()
++        return {
++            "items_count": items_count,
++            "low_stock_count": low_stock_count,
++            "pending_requests": pending_requests,
++            "approved_waiting_issue": int(approved_waiting_issue),
++            "outstanding_lines": outstanding_lines,
++            "overdue_lines": overdue_lines,
++        }
++
++
+diff --git a/app/features/visits/models/visit.py b/app/features/visits/models/visit.py
+new file mode 100644
+index 0000000..950650c
+--- /dev/null
++++ b/app/features/visits/models/visit.py
+@@ -0,0 +1,144 @@
++from sqlalchemy import (
++    CheckConstraint,
++    Column,
++    Date,
++    DateTime,
++    Enum,
++    ForeignKey,
++    Index,
++    Integer,
++    Text,
++    Time,
++    UniqueConstraint,
++    func,
++    text,
++)
++from sqlalchemy.orm import relationship
++
++from app.db.database import Base
++from app.models.enums import VisitReqStatus
++
++
++class VisitTimeSheet(Base):
++    __tablename__ = "visit_time_sheet"
++    __table_args__ = (
++        CheckConstraint("time_to > time_from", name="ck_visit_slot_time_order"),
++        Index(
++            "ix_visit_time_sheet_father_date",
++            "father_assignment_id",
++            "date",
++        ),
++    )
++
++    id = Column(Integer, primary_key=True, index=True)
++    father_assignment_id = Column(
++        Integer,
++        ForeignKey("user_assigns.id", ondelete="RESTRICT"),
++        nullable=False,
++        index=True,
++    )
++    date = Column(Date, nullable=False, index=True)
++    time_from = Column(Time, nullable=False)
++    time_to = Column(Time, nullable=False)
++    created_by = Column(
++        Integer,
++        ForeignKey("users.id", ondelete="RESTRICT"),
++        nullable=False,
++    )
++    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
++
++    father_assignment = relationship("UserAssignment", viewonly=True)
++    creator = relationship("User", viewonly=True)
++
++
++class VisitRequest(Base):
++    __tablename__ = "visit_req"
++    __table_args__ = (
++        CheckConstraint("minutes BETWEEN 5 AND 30", name="ck_visit_req_minutes"),
++        Index(
++            "ix_visit_req_father_date_status",
++            "father_assignment_id",
++            "visit_date",
++            "status",
++        ),
++        Index("ix_visit_req_person_date", "person_id", "visit_date"),
++    )
++
++    id = Column(Integer, primary_key=True, index=True)
++    father_assignment_id = Column(
++        Integer,
++        ForeignKey("user_assigns.id", ondelete="RESTRICT"),
++        nullable=False,
++        index=True,
++    )
++    person_id = Column(
++        Integer, ForeignKey("persons.id", ondelete="RESTRICT"), nullable=False, index=True
++    )
++    requested_by = Column(
++        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True
++    )
++    visit_date = Column(Date, nullable=False)
++    visit_time = Column(Time, nullable=False)
++    minutes = Column(Integer, nullable=False)
++    status = Column(
++        Enum(
++            VisitReqStatus,
++            name="visit_req_status",
++            native_enum=False,
++            create_constraint=True,
++            values_callable=lambda enum: [member.value for member in enum],
++        ),
++        nullable=False,
++        default=VisitReqStatus.PENDING,
++        server_default=VisitReqStatus.PENDING.value,
++    )
++    orig_visit_date = Column(Date, nullable=True)
++    orig_visit_time = Column(Time, nullable=True)
++    reject_reason = Column(Text, nullable=True)
++    requested_at = Column(
++        DateTime(timezone=True), nullable=False, server_default=func.now()
++    )
++    responded_at = Column(DateTime(timezone=True), nullable=True)
++    responded_by = Column(
++        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=True
++    )
++
++    father_assignment = relationship("UserAssignment", viewonly=True)
++    person = relationship("Person", viewonly=True)
++    requester = relationship("User", foreign_keys=[requested_by], viewonly=True)
++    responder = relationship("User", foreign_keys=[responded_by], viewonly=True)
++
++
++class Visit(Base):
++    __tablename__ = "visits"
++    __table_args__ = (
++        UniqueConstraint("request_id", name="uq_visits_request_id"),
++        Index(
++            "ix_visits_person_visit_date",
++            "person_id",
++            text("visit_date DESC"),
++        ),
++        Index("ix_visits_father_date", "father_assignment_id", "visit_date"),
++    )
++
++    id = Column(Integer, primary_key=True, index=True)
++    father_assignment_id = Column(
++        Integer,
++        ForeignKey("user_assigns.id", ondelete="RESTRICT"),
++        nullable=False,
++        index=True,
++    )
++    person_id = Column(
++        Integer, ForeignKey("persons.id", ondelete="RESTRICT"), nullable=False, index=True
++    )
++    visit_date = Column(Date, nullable=False, index=True)
++    note = Column(Text, nullable=True)
++    next_visit_date = Column(Date, nullable=True)
++    request_id = Column(
++        Integer, ForeignKey("visit_req.id", ondelete="RESTRICT"), nullable=True
++    )
++    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
++
++    father_assignment = relationship("UserAssignment", viewonly=True)
++    person = relationship("Person", viewonly=True)
++    request = relationship("VisitRequest", viewonly=True)
+diff --git a/app/features/visits/routes.py b/app/features/visits/routes.py
+new file mode 100644
+index 0000000..ee70fab
+--- /dev/null
++++ b/app/features/visits/routes.py
+@@ -0,0 +1,253 @@
++from datetime import date
++
++from fastapi import (
++    APIRouter,
++    BackgroundTasks,
++    Body,
++    Depends,
++    HTTPException,
++    Query,
++    Response,
++    status,
++)
++from sqlalchemy.orm import Session
++
++from app.core.auth.deps import get_current_user
++from app.db.database import get_db
++from app.features.user.models.user import User
++from app.features.visits.schemas.visit import (
++    AvailableVisitSlot,
++    OverviewItemOut,
++    VisitCreate,
++    VisitFatherOut,
++    VisitOutWithNote,
++    VisitRequestApprove,
++    VisitRequestCreate,
++    VisitRequestOut,
++    VisitRequestReject,
++    VisitSlotCreate,
++    VisitSlotOut,
++    VisitSlotUpdate,
++    VisitUpdate,
++)
++from app.features.visits.services import VisitService
++from app.models.enums import VisitReqStatus
++
++router = APIRouter(tags=["Visits"])
++
++
++def _slot_out(service: VisitService, slot) -> dict:
++    father = service._father(slot.father_assignment_id)
++    return {
++        "id": slot.id,
++        "father_id": slot.father_assignment_id,
++        "father_name": father.person.full_name,
++        "date": slot.date,
++        "time_from": slot.time_from,
++        "time_to": slot.time_to,
++    }
++
++
++@router.get("/visit-fathers", response_model=list[VisitFatherOut])
++def visit_fathers(
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return VisitService(db, current_user).list_fathers()
++
++
++@router.get("/visit-slots", response_model=list[VisitSlotOut])
++def list_visit_slots(
++    father_id: int | None = None,
++    date_from: date | None = None,
++    date_to: date | None = None,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    service = VisitService(db, current_user)
++    return [
++        _slot_out(service, row)
++        for row in service.list_slots(father_id, date_from, date_to)
++    ]
++
++
++@router.get("/visit-slots/available", response_model=list[AvailableVisitSlot])
++def available_visit_slots(
++    father_id: int,
++    date: date,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return VisitService(db, current_user).available_slots(father_id, date)
++
++
++@router.post(
++    "/visit-slots",
++    response_model=VisitSlotOut,
++    status_code=status.HTTP_201_CREATED,
++)
++def create_visit_slot(
++    data: VisitSlotCreate,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    service = VisitService(db, current_user)
++    return _slot_out(service, service.create_slot(data))
++
++
++@router.patch("/visit-slots/{slot_id}", response_model=VisitSlotOut)
++def update_visit_slot(
++    slot_id: int,
++    data: VisitSlotUpdate,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    service = VisitService(db, current_user)
++    return _slot_out(service, service.update_slot(slot_id, data))
++
++
++@router.delete("/visit-slots/{slot_id}", status_code=status.HTTP_204_NO_CONTENT)
++def delete_visit_slot(
++    slot_id: int,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    VisitService(db, current_user).delete_slot(slot_id)
++    return Response(status_code=status.HTTP_204_NO_CONTENT)
++
++
++@router.get("/visit-requests", response_model=list[VisitRequestOut])
++def list_visit_requests(
++    status_filter: VisitReqStatus | None = Query(None, alias="status"),
++    father_id: int | None = None,
++    person_id: int | None = None,
++    date_from: date | None = None,
++    date_to: date | None = None,
++    mine: bool | None = None,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return VisitService(db, current_user).list_requests(
++        status_filter, father_id, person_id, date_from, date_to, mine
++    )
++
++
++@router.post(
++    "/visit-requests",
++    response_model=VisitRequestOut,
++    status_code=status.HTTP_201_CREATED,
++)
++def create_visit_request(
++    data: VisitRequestCreate,
++    background: BackgroundTasks,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return VisitService(db, current_user).create_request(data, background)
++
++
++@router.get("/visit-requests/{request_id}", response_model=VisitRequestOut)
++def get_visit_request(
++    request_id: int,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return VisitService(db, current_user).get_request(request_id)
++
++
++@router.post("/visit-requests/{request_id}/approve", response_model=VisitRequestOut)
++def approve_visit_request(
++    request_id: int,
++    background: BackgroundTasks,
++    data: VisitRequestApprove | None = Body(default=None),
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return VisitService(db, current_user).approve_request(
++        request_id, data or VisitRequestApprove(), background
++    )
++
++
++@router.post("/visit-requests/{request_id}/reject", response_model=VisitRequestOut)
++def reject_visit_request(
++    request_id: int,
++    background: BackgroundTasks,
++    data: VisitRequestReject | None = Body(default=None),
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return VisitService(db, current_user).reject_request(
++        request_id, data or VisitRequestReject(), background
++    )
++
++
++@router.post("/visit-requests/{request_id}/cancel", response_model=VisitRequestOut)
++def cancel_visit_request(
++    request_id: int,
++    background: BackgroundTasks,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return VisitService(db, current_user).cancel_request(request_id, background)
++
++
++@router.get("/visits", response_model=list[dict])
++def list_visits(
++    person_id: int | None = None,
++    father_id: int | None = None,
++    date_from: date | None = None,
++    date_to: date | None = None,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return VisitService(db, current_user).list_visits(
++        person_id, father_id, date_from, date_to
++    )
++
++
++@router.post(
++    "/visits",
++    response_model=VisitOutWithNote,
++    status_code=status.HTTP_201_CREATED,
++)
++def create_visit(
++    data: VisitCreate,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return VisitService(db, current_user).create_visit(data)
++
++
++@router.patch("/visits/{visit_id}", response_model=VisitOutWithNote)
++def update_visit(
++    visit_id: int,
++    data: VisitUpdate,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    return VisitService(db, current_user).update_visit(visit_id, data)
++
++
++@router.delete("/visits/{visit_id}", status_code=status.HTTP_204_NO_CONTENT)
++def delete_visit(
++    visit_id: int,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    VisitService(db, current_user).delete_visit(visit_id)
++    return Response(status_code=status.HTTP_204_NO_CONTENT)
++
++
++@router.get("/visits/overview", response_model=list[OverviewItemOut])
++def visit_overview(
++    status_filter: str | None = Query(None, alias="status"),
++    class_id: int | None = None,
++    days: int = Query(60, ge=1),
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++):
++    if status_filter not in (None, "never", "overdue", "regular"):
++        raise HTTPException(
++            status_code=422, detail="status يجب أن يكون never أو overdue أو regular."
++        )
++    return VisitService(db, current_user).overview(status_filter, class_id, days)
+diff --git a/app/features/visits/schemas/visit.py b/app/features/visits/schemas/visit.py
+new file mode 100644
+index 0000000..0b47ef1
+--- /dev/null
++++ b/app/features/visits/schemas/visit.py
+@@ -0,0 +1,177 @@
++from datetime import date as Date
++from datetime import datetime, time
++
++from pydantic import BaseModel, Field, field_validator, model_validator
++
++from app.models.enums import VisitReqStatus
++
++
++class VisitFatherOut(BaseModel):
++    father_id: int
++    father_name: str
++
++
++class VisitSlotCreate(BaseModel):
++    father_id: int
++    date: Date
++    time_from: time
++    time_to: time
++
++    @field_validator("time_from", "time_to")
++    @classmethod
++    def local_clock_only(cls, value: time) -> time:
++        if value.utcoffset() is not None:
++            raise ValueError("استخدم التوقيت المحلي بدون منطقة زمنية.")
++        return value
++
++    @model_validator(mode="after")
++    def time_range_is_valid(self):
++        if self.time_to <= self.time_from:
++            raise ValueError("وقت نهاية النافذة يجب أن يكون بعد وقت بدايتها.")
++        return self
++
++
++class VisitSlotUpdate(BaseModel):
++    date: Date | None = None
++    time_from: time | None = None
++    time_to: time | None = None
++
++    @field_validator("time_from", "time_to")
++    @classmethod
++    def local_clock_only(cls, value: time | None) -> time | None:
++        if value is not None and value.utcoffset() is not None:
++            raise ValueError("استخدم التوقيت المحلي بدون منطقة زمنية.")
++        return value
++
++    @model_validator(mode="after")
++    def time_range_is_valid_when_complete(self):
++        if (
++            self.time_from is not None
++            and self.time_to is not None
++            and self.time_to <= self.time_from
++        ):
++            raise ValueError("وقت نهاية النافذة يجب أن يكون بعد وقت بدايتها.")
++        return self
++
++
++class VisitSlotOut(BaseModel):
++    id: int
++    father_id: int
++    father_name: str
++    date: Date
++    time_from: time
++    time_to: time
++
++
++class AvailableVisitSlot(BaseModel):
++    time_from: time
++    time_to: time
++
++
++class VisitRequestCreate(BaseModel):
++    father_id: int
++    person_id: int
++    visit_date: Date
++    visit_time: time
++    minutes: int = Field(ge=5, le=30)
++
++    @field_validator("visit_time")
++    @classmethod
++    def local_clock_only(cls, value: time) -> time:
++        if value.utcoffset() is not None:
++            raise ValueError("استخدم التوقيت المحلي بدون منطقة زمنية.")
++        return value
++
++
++class VisitRequestUpdate(BaseModel):
++    visit_date: Date | None = None
++    visit_time: time | None = None
++    minutes: int | None = Field(None, ge=5, le=30)
++
++    @field_validator("visit_time")
++    @classmethod
++    def local_clock_only(cls, value: time | None) -> time | None:
++        if value is not None and value.utcoffset() is not None:
++            raise ValueError("استخدم التوقيت المحلي بدون منطقة زمنية.")
++        return value
++
++
++class VisitRequestApprove(VisitRequestUpdate):
++    pass
++
++
++class VisitRequestReject(BaseModel):
++    reason: str | None = Field(None, max_length=4000)
++
++
++class VisitRequestOut(BaseModel):
++    id: int
++    father_id: int
++    father_name: str
++    person_id: int
++    person_name: str
++    requested_by: int
++    requested_by_name: str | None
++    visit_date: Date
++    visit_time: time
++    minutes: int
++    status: VisitReqStatus
++    orig_visit_date: Date | None
++    orig_visit_time: time | None
++    reject_reason: str | None
++    requested_at: datetime
++    responded_at: datetime | None
++    responded_by_name: str | None
++
++
++class VisitCreate(BaseModel):
++    person_id: int
++    visit_date: Date
++    note: str | None = None
++    next_visit_date: Date | None = None
++    request_id: int | None = None
++
++    @model_validator(mode="after")
++    def next_date_not_before_visit(self):
++        if self.next_visit_date is not None and self.next_visit_date < self.visit_date:
++            raise ValueError("ميعاد الاعتراف القادم لا يمكن أن يسبق تاريخ الاعتراف.")
++        return self
++
++
++class VisitUpdate(BaseModel):
++    visit_date: Date | None = None
++    note: str | None = None
++    next_visit_date: Date | None = None
++
++
++class VisitOut(BaseModel):
++    id: int
++    father_id: int
++    father_name: str
++    person_id: int
++    person_name: str
++    visit_date: Date
++    next_visit_date: Date | None
++    request_id: int | None
++
++
++class VisitOutWithNote(VisitOut):
++    note: str | None
++
++
++class OverviewItemOut(BaseModel):
++    person_id: int
++    name: str
++    class_id: int | None
++    last_visit_date: Date | None
++    last_father_name: str | None
++    next_visit_date: Date | None
++    days_since_last: int | None
++    status: str
++    has_upcoming_request: bool
++
++
++VisitReqCreate = VisitRequestCreate
++VisitReqUpdate = VisitRequestUpdate
++VisitReqOut = VisitRequestOut
++
+diff --git a/app/features/visits/services.py b/app/features/visits/services.py
+new file mode 100644
+index 0000000..a4e000f
+--- /dev/null
++++ b/app/features/visits/services.py
+@@ -0,0 +1,1159 @@
++from __future__ import annotations
++
++from datetime import date, datetime, time, timedelta
++from typing import Any
++from zoneinfo import ZoneInfo
++
++from fastapi import BackgroundTasks, HTTPException, status
++from sqlalchemy import or_
++from sqlalchemy.exc import IntegrityError
++from sqlalchemy.orm import Query, Session, joinedload
++
++from app.config.logger import get_logger
++from app.core.data.base import BaseService
++from app.core.data.common import (
++    commit,
++    deny,
++    ensure_father,
++    ensure_visit_staff,
++    is_assistant,
++    is_unrestricted,
++    my_father_assignment,
++    scope_visit_assignments,
++    scope_visit_persons,
++)
++from app.core.notifications.sender import deliver
++from app.db.database import SessionLocal
++from app.features.notification.models.notification_inbox import NotificationInbox
++from app.features.notification.models.notification_log import NotificationLog
++from app.features.notification.models.push_device import PushDevice
++from app.features.person.models.person import Person
++from app.features.role.models.role import Role
++from app.features.school_class.models.school_class import SchoolClass
++from app.features.user.models.user import User
++from app.features.user_assignment.models.user_assignment import UserAssignment
++from app.features.visits.models.visit import Visit, VisitRequest, VisitTimeSheet
++from app.features.visits.schemas.visit import (
++    VisitCreate,
++    VisitRequestApprove,
++    VisitRequestCreate,
++    VisitRequestReject,
++    VisitSlotCreate,
++    VisitSlotUpdate,
++    VisitUpdate,
++)
++from app.models.enums import VisitReqStatus
++
++logger = get_logger(__name__)
++CAIRO = ZoneInfo("Africa/Cairo")
++ACTIVE_REQUEST_STATUSES = (VisitReqStatus.PENDING, VisitReqStatus.APPROVED)
++
++
++def send_visit_notification(
++    church_id: int,
++    user_ids: list[int],
++    title: str,
++    body: str,
++    tag: str,
++) -> None:
++    """Persist inbox copies and deliver push without affecting the API write."""
++    db = SessionLocal()
++    try:
++        recipients = sorted(set(user_ids))
++        existing = {
++            user_id
++            for (user_id,) in db.query(User.id)
++            .filter(User.id.in_(recipients or [-1]), User.church_id == church_id)
++            .all()
++        }
++        if not existing:
++            return
++        log = NotificationLog(
++            church_id=church_id,
++            kind="visit",
++            title=title,
++            body=body,
++            link="#/visits",
++            audience="all",
++            sender_id=None,
++        )
++        db.add(log)
++        db.flush()
++        db.add_all(
++            [
++                NotificationInbox(
++                    church_id=church_id,
++                    user_id=user_id,
++                    log_id=log.id,
++                    kind="visit",
++                    title=title,
++                    body=body,
++                    link="#/visits",
++                )
++                for user_id in existing
++            ]
++        )
++        db.commit()
++        devices = (
++            db.query(PushDevice)
++            .filter(
++                PushDevice.church_id == church_id,
++                PushDevice.user_id.in_(existing),
++            )
++            .all()
++        )
++        sent, failed = deliver(
++            db, devices, title, body, link="#/visits", tag=tag
++        )
++        log.sent, log.failed = sent, failed
++        db.commit()
++    except Exception:
++        db.rollback()
++        logger.exception("Could not send visit notification")
++    finally:
++        db.close()
++
++
++class VisitService(BaseService):
++    def church_id(self) -> int:
++        if is_unrestricted(self.user):
++            selected = getattr(self.user, "selected_church_id", None)
++            if selected is None:
++                deny("اختار الكنيسة أولًا.", status.HTTP_403_FORBIDDEN)
++            return int(selected)
++        if self.user.church_id is None:
++            deny("الحساب غير مرتبط بكنيسة.")
++        return int(self.user.church_id)
++
++    def _father_query(self) -> Query:
++        return (
++            scope_visit_assignments(
++                self.db, self.db.query(UserAssignment), self.user, church_id=self.church_id()
++            )
++            .join(Role, Role.id == UserAssignment.role_id)
++            .options(joinedload(UserAssignment.person), joinedload(UserAssignment.role))
++            .filter(
++                UserAssignment.is_active.is_(True),
++                Role.name == "ABONA",
++            )
++        )
++
++    def _father(self, assignment_id: int, *, invalid_status: int = 404) -> UserAssignment:
++        assignment = self._father_query().filter(
++            UserAssignment.id == assignment_id
++        ).first()
++        if assignment is None:
++            raise HTTPException(
++                status_code=invalid_status,
++                detail="أبونا غير موجود في الكنيسة المختارة أو غير نشط.",
++            )
++        return assignment
++
++    def _person(self, person_id: int, *, invalid_status: int = 404) -> Person:
++        person = (
++            scope_visit_persons(
++                self.db, self.db.query(Person), self.user, church_id=self.church_id()
++            )
++            .filter(Person.id == person_id)
++            .first()
++        )
++        if person is None:
++            raise HTTPException(
++                status_code=invalid_status,
++                detail="الشخص غير موجود في الكنيسة المختارة.",
++            )
++        return person
++
++    def _can_manage_father(self, assignment: UserAssignment) -> None:
++        own = my_father_assignment(self.db, self.user)
++        if own is not None and own.id == assignment.id:
++            return
++        if is_assistant(self.db, self.user, assignment.church_id) or is_unrestricted(
++            self.user
++        ):
++            ensure_visit_staff(self.db, self.user, assignment.church_id)
++            return
++        deny("أبونا يعدل مواعيده هو فقط، والسكرتارية تدير مواعيد الكنيسة.")
++
++    def _notify(
++        self,
++        background: BackgroundTasks | None,
++        user_ids: list[int],
++        title: str,
++        body: str,
++        tag: str,
++    ) -> None:
++        if background is not None and user_ids:
++            background.add_task(
++                send_visit_notification,
++                self.church_id(),
++                sorted(set(user_ids)),
++                title,
++                body,
++                tag,
++            )
++
++    def _father_user_ids(self, assignment_id: int) -> list[int]:
++        assignment = self._father(assignment_id)
++        ids = [
++            user_id
++            for (user_id,) in self.db.query(User.id)
++            .filter(
++                User.person_id == assignment.person_id,
++                User.church_id == assignment.church_id,
++            )
++            .all()
++        ]
++        assistant_ids = (
++            self.db.query(User.id)
++            .join(UserAssignment, UserAssignment.person_id == User.person_id)
++            .join(Role, Role.id == UserAssignment.role_id)
++            .filter(
++                User.church_id == assignment.church_id,
++                UserAssignment.church_id == assignment.church_id,
++                UserAssignment.is_active.is_(True),
++                Role.name == "ASSEST",
++            )
++            .distinct()
++            .all()
++        )
++        return ids + [user_id for (user_id,) in assistant_ids]
++
++    def _request_user_ids(self, request: VisitRequest) -> list[int]:
++        ids = [request.requested_by]
++        ids.extend(
++            user_id
++            for (user_id,) in self.db.query(User.id)
++            .filter(
++                User.person_id == request.person_id,
++                User.church_id == self.church_id(),
++            )
++            .all()
++        )
++        return ids
++
++    @staticmethod
++    def _time_end(start: time, minutes: int) -> time:
++        result = datetime.combine(date.min, start) + timedelta(minutes=minutes)
++        if result.date() != date.min:
++            raise HTTPException(
++                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
++                detail="مدة الموعد تتجاوز نهاية اليوم.",
++            )
++        return result.time()
++
++    @staticmethod
++    def _overlaps(start: time, end: time, other_start: time, other_end: time) -> bool:
++        return start < other_end and other_start < end
++
++    @staticmethod
++    def _ensure_future(visit_date: date, visit_time: time) -> None:
++        now = datetime.now(CAIRO)
++        local_time = now.time().replace(tzinfo=None)
++        if visit_date < now.date() or (
++            visit_date == now.date() and visit_time <= local_time
++        ):
++            raise HTTPException(
++                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
++                detail="لا يمكن حجز ميعاد مضى.",
++            )
++
++    def _ensure_window(
++        self,
++        father_id: int,
++        visit_date: date,
++        visit_time: time,
++        minutes: int,
++    ) -> None:
++        end = self._time_end(visit_time, minutes)
++        query = self.db.query(VisitTimeSheet).join(
++            UserAssignment,
++            UserAssignment.id == VisitTimeSheet.father_assignment_id,
++        )
++        slots = (
++            scope_visit_assignments(
++                self.db,
++                query,
++                self.user,
++                church_id=self._father(father_id).church_id,
++            )
++            .filter(
++                VisitTimeSheet.father_assignment_id == father_id,
++                VisitTimeSheet.date == visit_date,
++            )
++            .order_by(VisitTimeSheet.time_from)
++            .all()
++        )
++        if not any(slot.time_from <= visit_time and end <= slot.time_to for slot in slots):
++            raise HTTPException(
++                status_code=status.HTTP_409_CONFLICT,
++                detail="الميعاد لا يقع بالكامل داخل نافذة متاحة لأبونا.",
++            )
++
++    def _ensure_no_overlap(
++        self,
++        father_id: int,
++        person_id: int,
++        visit_date: date,
++        visit_time: time,
++        minutes: int,
++        *,
++        exclude_request_id: int | None = None,
++    ) -> None:
++        end = self._time_end(visit_time, minutes)
++        father = self._father(father_id)
++        query = self.db.query(VisitRequest).join(
++            UserAssignment,
++            UserAssignment.id == VisitRequest.father_assignment_id,
++        )
++        query = scope_visit_assignments(
++            self.db, query, self.user, church_id=father.church_id
++        ).filter(
++            VisitRequest.visit_date == visit_date,
++            VisitRequest.status.in_(ACTIVE_REQUEST_STATUSES),
++            or_(
++                VisitRequest.father_assignment_id == father_id,
++                VisitRequest.person_id == person_id,
++            ),
++        )
++        if exclude_request_id is not None:
++            query = query.filter(VisitRequest.id != exclude_request_id)
++        for existing in query.all():
++            existing_end = self._time_end(existing.visit_time, existing.minutes)
++            if existing.father_assignment_id == father_id and self._overlaps(
++                visit_time, end, existing.visit_time, existing_end
++            ):
++                raise HTTPException(
++                    status_code=status.HTTP_409_CONFLICT,
++                    detail="الميعاد اتحجز بالفعل.",
++                )
++            if existing.person_id == person_id and self._overlaps(
++                visit_time, end, existing.visit_time, existing_end
++            ):
++                raise HTTPException(
++                    status_code=status.HTTP_409_CONFLICT,
++                    detail="الشخص لديه حجز آخر متداخل في نفس الوقت.",
++                )
++
++    def _commit_visit_conflict(self, context: str) -> None:
++        try:
++            self.db.commit()
++        except IntegrityError as exc:
++            self.db.rollback()
++            logger.info("Visit constraint conflict while %s: %s", context, exc.orig)
++            raise HTTPException(
++                status_code=status.HTTP_409_CONFLICT,
++                detail="الميعاد اتحجز بالفعل أو يوجد تعارض في بيانات الاعتراف.",
++            ) from exc
++        except Exception:
++            self.db.rollback()
++            logger.exception("Database error while %s", context)
++            raise HTTPException(
++                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
++                detail="حدث خطأ أثناء حفظ بيانات الاعتراف.",
++            ) from None
++
++    @staticmethod
++    def _validate_date_range(
++        date_from: date | None, date_to: date | None
++    ) -> None:
++        if date_from is not None and date_to is not None and date_from > date_to:
++            raise HTTPException(
++                status_code=422,
++                detail="تاريخ البداية لا يمكن أن يكون بعد تاريخ النهاية.",
++            )
++
++    # ---------------------------------------------------------- fathers/slots
++    def list_fathers(self) -> list[dict[str, Any]]:
++        return [
++            {"father_id": row.id, "father_name": row.person.full_name}
++            for row in self._father_query().order_by(UserAssignment.id).all()
++        ]
++
++    def list_slots(
++        self,
++        father_id: int | None,
++        date_from: date | None,
++        date_to: date | None,
++    ) -> list[VisitTimeSheet]:
++        self.church_id()
++        self._validate_date_range(date_from, date_to)
++        query = self.db.query(VisitTimeSheet).join(
++            UserAssignment,
++            UserAssignment.id == VisitTimeSheet.father_assignment_id,
++        ).join(Role, Role.id == UserAssignment.role_id)
++        query = scope_visit_assignments(
++            self.db, query, self.user, church_id=self.church_id()
++        ).filter(
++            UserAssignment.is_active.is_(True),
++            Role.name == "ABONA",
++        )
++        if father_id is not None:
++            self._father(father_id)
++            query = query.filter(VisitTimeSheet.father_assignment_id == father_id)
++        if date_from is not None:
++            query = query.filter(VisitTimeSheet.date >= date_from)
++        if date_to is not None:
++            query = query.filter(VisitTimeSheet.date <= date_to)
++        return query.order_by(
++            VisitTimeSheet.date, VisitTimeSheet.time_from, VisitTimeSheet.id
++        ).all()
++
++    def available_slots(self, father_id: int, slot_date: date) -> list[dict]:
++        self._father(father_id)
++        now = datetime.now(CAIRO)
++        if slot_date < now.date():
++            return []
++        request_query = self.db.query(VisitRequest).join(
++            UserAssignment,
++            UserAssignment.id == VisitRequest.father_assignment_id,
++        )
++        requests = (
++            scope_visit_assignments(
++                self.db,
++                request_query,
++                self.user,
++                church_id=self._father(father_id).church_id,
++            )
++            .filter(
++                VisitRequest.father_assignment_id == father_id,
++                VisitRequest.visit_date == slot_date,
++                VisitRequest.status.in_(ACTIVE_REQUEST_STATUSES),
++            )
++            .all()
++        )
++        busy = sorted(
++            (
++                request.visit_time,
++                self._time_end(request.visit_time, request.minutes),
++            )
++            for request in requests
++        )
++        available: list[dict] = []
++        slot_query = self.db.query(VisitTimeSheet).join(
++            UserAssignment,
++            UserAssignment.id == VisitTimeSheet.father_assignment_id,
++        )
++        for slot in (
++            scope_visit_assignments(
++                self.db,
++                slot_query,
++                self.user,
++                church_id=self._father(father_id).church_id,
++            )
++            .filter(
++                VisitTimeSheet.father_assignment_id == father_id,
++                VisitTimeSheet.date == slot_date,
++            )
++            .order_by(VisitTimeSheet.time_from)
++            .all()
++        ):
++            start = slot.time_from
++            if slot_date == now.date():
++                start = max(start, now.time().replace(tzinfo=None))
++            cursor = start
++            for busy_start, busy_end in busy:
++                if busy_end <= cursor or busy_start >= slot.time_to:
++                    continue
++                if busy_start > cursor:
++                    available.append({"time_from": cursor, "time_to": busy_start})
++                cursor = max(cursor, busy_end)
++                if cursor >= slot.time_to:
++                    break
++            if cursor < slot.time_to:
++                available.append({"time_from": cursor, "time_to": slot.time_to})
++        return [item for item in available if item["time_from"] < item["time_to"]]
++
++    def create_slot(self, data: VisitSlotCreate) -> VisitTimeSheet:
++        father = self._father(data.father_id)
++        self._can_manage_father(father)
++        slot = VisitTimeSheet(
++            father_assignment_id=father.id,
++            date=data.date,
++            time_from=data.time_from,
++            time_to=data.time_to,
++            created_by=self.user_id,
++        )
++        self.db.add(slot)
++        self._commit_visit_conflict("create visit slot")
++        self.db.refresh(slot)
++        return slot
++
++    def _get_slot(self, slot_id: int) -> VisitTimeSheet:
++        query = (
++            self.db.query(VisitTimeSheet)
++            .join(UserAssignment, UserAssignment.id == VisitTimeSheet.father_assignment_id)
++        )
++        query = scope_visit_assignments(
++            self.db, query, self.user, church_id=self.church_id()
++        )
++        slot = query.filter(VisitTimeSheet.id == slot_id).first()
++        if slot is None:
++            raise HTTPException(status_code=404, detail="نافذة المواعيد غير موجودة.")
++        return slot
++
++    def update_slot(
++        self, slot_id: int, data: VisitSlotUpdate
++    ) -> VisitTimeSheet:
++        slot = self._get_slot(slot_id)
++        father = self._father(slot.father_assignment_id)
++        self._can_manage_father(father)
++        slot_date = data.date if data.date is not None else slot.date
++        start = data.time_from if data.time_from is not None else slot.time_from
++        end = data.time_to if data.time_to is not None else slot.time_to
++        if end <= start:
++            raise HTTPException(
++                status_code=422, detail="وقت نهاية النافذة يجب أن يكون بعد بدايتها."
++            )
++        affected = []
++        request_query = self.db.query(VisitRequest).join(
++            UserAssignment,
++            UserAssignment.id == VisitRequest.father_assignment_id,
++        )
++        for request in (
++            scope_visit_assignments(
++                self.db,
++                request_query,
++                self.user,
++                church_id=father.church_id,
++            )
++            .filter(
++                VisitRequest.father_assignment_id == father.id,
++                VisitRequest.visit_date == slot.date,
++                VisitRequest.status.in_(ACTIVE_REQUEST_STATUSES),
++            )
++            .order_by(VisitRequest.id)
++            .all()
++        ):
++            request_end = self._time_end(request.visit_time, request.minutes)
++            if slot_date != slot.date or not (
++                start <= request.visit_time and request_end <= end
++            ):
++                affected.append(request.id)
++        if affected:
++            raise HTTPException(
++                status_code=409,
++                detail=f"تعديل النافذة سيخرج الطلبات النشطة التالية منها: {affected}.",
++            )
++        slot.date, slot.time_from, slot.time_to = slot_date, start, end
++        self._commit_visit_conflict("update visit slot")
++        self.db.refresh(slot)
++        return slot
++
++    def delete_slot(self, slot_id: int) -> None:
++        slot = self._get_slot(slot_id)
++        father = self._father(slot.father_assignment_id)
++        self._can_manage_father(father)
++        affected = [
++            row.id
++            for row in scope_visit_assignments(
++                self.db,
++                self.db.query(VisitRequest.id).join(
++                    UserAssignment,
++                    UserAssignment.id == VisitRequest.father_assignment_id,
++                ),
++                self.user,
++                church_id=father.church_id,
++            )
++            .filter(
++                VisitRequest.father_assignment_id == father.id,
++                VisitRequest.visit_date == slot.date,
++                VisitRequest.status.in_(ACTIVE_REQUEST_STATUSES),
++                VisitRequest.visit_time >= slot.time_from,
++                VisitRequest.visit_time < slot.time_to,
++            )
++            .all()
++        ]
++        if affected:
++            raise HTTPException(
++                status_code=409,
++                detail=f"لا يمكن حذف النافذة؛ الطلبات النشطة المتأثرة: {affected}.",
++            )
++        self.db.delete(slot)
++        commit(self.db, f"delete visit slot id={slot_id}")
++
++    # --------------------------------------------------------------- requests
++    def _request_query(self) -> Query:
++        query = (
++            self.db.query(VisitRequest)
++            .join(UserAssignment, UserAssignment.id == VisitRequest.father_assignment_id)
++            .options(
++                joinedload(VisitRequest.father_assignment).joinedload(
++                    UserAssignment.person
++                ),
++                joinedload(VisitRequest.person),
++                joinedload(VisitRequest.requester).joinedload(User.person),
++                joinedload(VisitRequest.responder).joinedload(User.person),
++            )
++        )
++        return scope_visit_assignments(
++            self.db, query, self.user, church_id=self.church_id()
++        )
++
++    def _is_visit_staff(self) -> bool:
++        if is_unrestricted(self.user) or is_assistant(
++            self.db, self.user, self.church_id()
++        ):
++            return True
++        return my_father_assignment(self.db, self.user) is not None
++
++    def _can_manage_request(self, request: VisitRequest) -> None:
++        father = self._father(request.father_assignment_id)
++        if is_unrestricted(self.user) or is_assistant(
++            self.db, self.user, father.church_id
++        ):
++            ensure_visit_staff(self.db, self.user, father.church_id)
++            return
++        ensure_father(self.db, self.user, father.id)
++
++    def _visible_request(self, request_id: int) -> VisitRequest:
++        request = self._request_query().filter(VisitRequest.id == request_id).first()
++        if request is None:
++            raise HTTPException(status_code=404, detail="طلب الاعتراف غير موجود.")
++        if (
++            request.requested_by == self.user_id
++            or request.person_id == self.user.person_id
++            or self._is_visit_staff()
++        ):
++            return request
++        raise HTTPException(status_code=404, detail="طلب الاعتراف غير موجود.")
++
++    @staticmethod
++    def _request_out(request: VisitRequest) -> dict:
++        return {
++            "id": request.id,
++            "father_id": request.father_assignment_id,
++            "father_name": request.father_assignment.person.full_name,
++            "person_id": request.person_id,
++            "person_name": request.person.full_name,
++            "requested_by": request.requested_by,
++            "requested_by_name": (
++                request.requester.display_name if request.requester else None
++            ),
++            "visit_date": request.visit_date,
++            "visit_time": request.visit_time,
++            "minutes": request.minutes,
++            "status": request.status,
++            "orig_visit_date": request.orig_visit_date,
++            "orig_visit_time": request.orig_visit_time,
++            "reject_reason": request.reject_reason,
++            "requested_at": request.requested_at,
++            "responded_at": request.responded_at,
++            "responded_by_name": (
++                request.responder.display_name if request.responder else None
++            ),
++        }
++
++    def list_requests(
++        self,
++        status_filter: VisitReqStatus | None,
++        father_id: int | None,
++        person_id: int | None,
++        date_from: date | None,
++        date_to: date | None,
++        mine: bool | None,
++    ) -> list[dict]:
++        self._validate_date_range(date_from, date_to)
++        query = self._request_query()
++        if not self._is_visit_staff():
++            query = query.filter(
++                (VisitRequest.requested_by == self.user_id)
++                | (VisitRequest.person_id == (self.user.person_id or -1))
++            )
++        elif my_father_assignment(self.db, self.user) is not None and not (
++            is_assistant(self.db, self.user, self.church_id()) or is_unrestricted(self.user)
++        ):
++            query = query.filter(
++                VisitRequest.father_assignment_id
++                == my_father_assignment(self.db, self.user).id
++            )
++        if mine is True:
++            query = query.filter(
++                (VisitRequest.requested_by == self.user_id)
++                | (VisitRequest.person_id == (self.user.person_id or -1))
++            )
++        elif mine is False:
++            query = query.filter(
++                VisitRequest.requested_by != self.user_id,
++                VisitRequest.person_id != (self.user.person_id or -1),
++            )
++        if status_filter is not None:
++            query = query.filter(VisitRequest.status == status_filter)
++        if father_id is not None:
++            self._father(father_id)
++            query = query.filter(VisitRequest.father_assignment_id == father_id)
++        if person_id is not None:
++            self._person(person_id)
++            query = query.filter(VisitRequest.person_id == person_id)
++        if date_from is not None:
++            query = query.filter(VisitRequest.visit_date >= date_from)
++        if date_to is not None:
++            query = query.filter(VisitRequest.visit_date <= date_to)
++        return [
++            self._request_out(row)
++            for row in query.order_by(
++                VisitRequest.visit_date, VisitRequest.visit_time, VisitRequest.id
++            ).all()
++        ]
++
++    def get_request(self, request_id: int) -> dict:
++        return self._request_out(self._visible_request(request_id))
++
++    def create_request(
++        self,
++        data: VisitRequestCreate,
++        background: BackgroundTasks | None = None,
++    ) -> dict:
++        father = self._father(data.father_id, invalid_status=422)
++        person = self._person(data.person_id, invalid_status=422)
++        self._ensure_future(data.visit_date, data.visit_time)
++        self._ensure_window(
++            father.id, data.visit_date, data.visit_time, data.minutes
++        )
++        self._ensure_no_overlap(
++            father.id,
++            person.id,
++            data.visit_date,
++            data.visit_time,
++            data.minutes,
++        )
++        request = VisitRequest(
++            father_assignment_id=father.id,
++            person_id=person.id,
++            requested_by=self.user_id,
++            visit_date=data.visit_date,
++            visit_time=data.visit_time,
++            minutes=data.minutes,
++            status=VisitReqStatus.PENDING,
++        )
++        self.db.add(request)
++        self._commit_visit_conflict("create visit request")
++        self.db.refresh(request)
++        request = self._visible_request(request.id)
++        self._notify(
++            background,
++            self._father_user_ids(father.id),
++            "طلب اعتراف جديد",
++            f"طلب {person.full_name} ميعاد اعتراف يوم {data.visit_date}.",
++            f"visit-request-{request.id}",
++        )
++        return self._request_out(request)
++
++    def approve_request(
++        self,
++        request_id: int,
++        data: VisitRequestApprove,
++        background: BackgroundTasks | None = None,
++    ) -> dict:
++        request = self._visible_request(request_id)
++        self._can_manage_request(request)
++        if request.status != VisitReqStatus.PENDING:
++            raise HTTPException(status_code=409, detail="لا يمكن قبول طلب بهذه الحالة.")
++        new_date = data.visit_date or request.visit_date
++        new_time = data.visit_time or request.visit_time
++        new_minutes = data.minutes or request.minutes
++        changed = (new_date, new_time, new_minutes) != (
++            request.visit_date,
++            request.visit_time,
++            request.minutes,
++        )
++        if changed:
++            self._ensure_future(new_date, new_time)
++            self._ensure_window(
++                request.father_assignment_id, new_date, new_time, new_minutes
++            )
++            self._ensure_no_overlap(
++                request.father_assignment_id,
++                request.person_id,
++                new_date,
++                new_time,
++                new_minutes,
++                exclude_request_id=request.id,
++            )
++            request.orig_visit_date = request.visit_date
++            request.orig_visit_time = request.visit_time
++            request.visit_date, request.visit_time, request.minutes = (
++                new_date,
++                new_time,
++                new_minutes,
++            )
++        request.status = VisitReqStatus.APPROVED
++        request.responded_at = datetime.now(CAIRO)
++        request.responded_by = self.user_id
++        self._commit_visit_conflict("approve visit request")
++        request = self._visible_request(request_id)
++        body = (
++            f"تم قبول طلب الاعتراف بعد تعديل الميعاد إلى {new_date} الساعة {new_time}."
++            if changed
++            else f"تم قبول طلب الاعتراف يوم {request.visit_date} الساعة {request.visit_time}."
++        )
++        self._notify(
++            background,
++            self._request_user_ids(request),
++            "تم قبول طلب الاعتراف",
++            body,
++            f"visit-request-{request.id}",
++        )
++        return self._request_out(request)
++
++    def reject_request(
++        self,
++        request_id: int,
++        data: VisitRequestReject,
++        background: BackgroundTasks | None = None,
++    ) -> dict:
++        request = self._visible_request(request_id)
++        self._can_manage_request(request)
++        if request.status != VisitReqStatus.PENDING:
++            raise HTTPException(status_code=409, detail="لا يمكن رفض طلب بهذه الحالة.")
++        request.status = VisitReqStatus.REJECTED
++        request.reject_reason = data.reason.strip() if data.reason else None
++        request.responded_at = datetime.now(CAIRO)
++        request.responded_by = self.user_id
++        self._commit_visit_conflict("reject visit request")
++        request = self._visible_request(request_id)
++        self._notify(
++            background,
++            self._request_user_ids(request),
++            "تم رفض طلب الاعتراف",
++            data.reason or "تم رفض طلب الاعتراف.",
++            f"visit-request-{request.id}",
++        )
++        return self._request_out(request)
++
++    def cancel_request(
++        self, request_id: int, background: BackgroundTasks | None = None
++    ) -> dict:
++        request = self._visible_request(request_id)
++        if request.status not in ACTIVE_REQUEST_STATUSES:
++            raise HTTPException(status_code=409, detail="لا يمكن إلغاء طلب بهذه الحالة.")
++        if request.requested_by != self.user_id:
++            self._can_manage_request(request)
++        request.status = VisitReqStatus.CANCELLED
++        request.responded_at = datetime.now(CAIRO)
++        request.responded_by = self.user_id
++        self._commit_visit_conflict("cancel visit request")
++        request = self._visible_request(request_id)
++        self._notify(
++            background,
++            self._request_user_ids(request),
++            "تم إلغاء طلب الاعتراف",
++            f"تم إلغاء طلب الاعتراف يوم {request.visit_date}.",
++            f"visit-request-{request.id}",
++        )
++        return self._request_out(request)
++
++    # ---------------------------------------------------------------- visits
++    def _visit_query(self) -> Query:
++        query = (
++            self.db.query(Visit)
++            .join(UserAssignment, UserAssignment.id == Visit.father_assignment_id)
++            .options(
++                joinedload(Visit.father_assignment).joinedload(UserAssignment.person),
++                joinedload(Visit.person),
++            )
++        )
++        return scope_visit_assignments(
++            self.db, query, self.user, church_id=self.church_id()
++        )
++
++    def _visit_out(self, visit: Visit, include_note: bool) -> dict:
++        result = {
++            "id": visit.id,
++            "father_id": visit.father_assignment_id,
++            "father_name": visit.father_assignment.person.full_name,
++            "person_id": visit.person_id,
++            "person_name": visit.person.full_name,
++            "visit_date": visit.visit_date,
++            "next_visit_date": visit.next_visit_date,
++            "request_id": visit.request_id,
++        }
++        if include_note:
++            result["note"] = visit.note
++        return result
++
++    def _may_view_note(self, visit: Visit) -> bool:
++        if is_unrestricted(self.user):
++            return False
++        own_father = my_father_assignment(self.db, self.user)
++        return (
++            own_father is not None
++            and visit.father_assignment_id == own_father.id
++        )
++
++    def list_visits(
++        self,
++        person_id: int | None,
++        father_id: int | None,
++        date_from: date | None,
++        date_to: date | None,
++    ) -> list[dict]:
++        self._validate_date_range(date_from, date_to)
++        query = self._visit_query()
++        staff_read = self._is_visit_staff()
++        if not staff_read:
++            if self.user.person_id is None:
++                return []
++            if person_id is not None and person_id != self.user.person_id:
++                raise HTTPException(status_code=404, detail="سجلات الاعتراف غير موجودة.")
++            person_id = self.user.person_id
++        if person_id is not None:
++            self._person(person_id)
++            query = query.filter(Visit.person_id == person_id)
++        if father_id is not None:
++            self._father(father_id)
++            query = query.filter(Visit.father_assignment_id == father_id)
++        if date_from is not None:
++            query = query.filter(Visit.visit_date >= date_from)
++        if date_to is not None:
++            query = query.filter(Visit.visit_date <= date_to)
++        rows = query.order_by(Visit.visit_date.desc(), Visit.id.desc()).all()
++        return [
++            self._visit_out(row, include_note=self._may_view_note(row))
++            for row in rows
++        ]
++
++    def _get_visit(self, visit_id: int) -> Visit:
++        visit = self._visit_query().filter(Visit.id == visit_id).first()
++        if visit is None:
++            raise HTTPException(status_code=404, detail="سجل الاعتراف غير موجود.")
++        return visit
++
++    def create_visit(self, data: VisitCreate) -> dict:
++        father = ensure_father(self.db, self.user)
++        person = self._person(data.person_id, invalid_status=422)
++        if data.next_visit_date is not None and data.next_visit_date < data.visit_date:
++            raise HTTPException(
++                status_code=422,
++                detail="ميعاد الاعتراف القادم لا يمكن أن يسبق تاريخ الاعتراف.",
++            )
++        if data.request_id is not None:
++            request = (
++                scope_visit_assignments(
++                    self.db,
++                    self.db.query(VisitRequest).join(
++                        UserAssignment,
++                        UserAssignment.id == VisitRequest.father_assignment_id,
++                    ),
++                    self.user,
++                    church_id=father.church_id,
++                )
++                .filter(VisitRequest.id == data.request_id)
++                .first()
++            )
++            if (
++                request is None
++                or request.father_assignment_id != father.id
++                or request.person_id != person.id
++                or request.status != VisitReqStatus.APPROVED
++            ):
++                raise HTTPException(
++                    status_code=409,
++                    detail="طلب الاعتراف يجب أن يكون مقبولًا ولنفس الشخص وأبونا.",
++                )
++            used_query = self.db.query(Visit.id).join(
++                UserAssignment,
++                UserAssignment.id == Visit.father_assignment_id,
++            )
++            if (
++                scope_visit_assignments(
++                    self.db, used_query, self.user, church_id=father.church_id
++                )
++                .filter(Visit.request_id == request.id)
++                .first()
++            ):
++                raise HTTPException(
++                    status_code=409, detail="تم تسجيل اعتراف لهذا الطلب من قبل."
++                )
++        visit = Visit(
++            father_assignment_id=father.id,
++            person_id=person.id,
++            visit_date=data.visit_date,
++            note=data.note,
++            next_visit_date=data.next_visit_date,
++            request_id=data.request_id,
++        )
++        self.db.add(visit)
++        self._commit_visit_conflict("create visit record")
++        self.db.refresh(visit)
++        visit = self._get_visit(visit.id)
++        return self._visit_out(visit, include_note=True)
++
++    def update_visit(self, visit_id: int, data: VisitUpdate) -> dict:
++        visit = self._get_visit(visit_id)
++        ensure_father(self.db, self.user, visit.father_assignment_id)
++        visit_date = data.visit_date or visit.visit_date
++        next_date = (
++            data.next_visit_date
++            if "next_visit_date" in data.model_fields_set
++            else visit.next_visit_date
++        )
++        if next_date is not None and next_date < visit_date:
++            raise HTTPException(
++                status_code=422,
++                detail="ميعاد الاعتراف القادم لا يمكن أن يسبق تاريخ الاعتراف.",
++            )
++        visit.visit_date = visit_date
++        visit.next_visit_date = next_date
++        if "note" in data.model_fields_set:
++            visit.note = data.note
++        self._commit_visit_conflict(f"update visit id={visit_id}")
++        return self._visit_out(self._get_visit(visit_id), include_note=True)
++
++    def delete_visit(self, visit_id: int) -> None:
++        visit = self._get_visit(visit_id)
++        ensure_father(self.db, self.user, visit.father_assignment_id)
++        self.db.delete(visit)
++        commit(self.db, f"delete visit id={visit_id}")
++
++    # --------------------------------------------------------------- overview
++    def overview(
++        self,
++        status_filter: str | None,
++        class_id: int | None,
++        days: int,
++    ) -> list[dict]:
++        ensure_visit_staff(self.db, self.user, self.church_id())
++        if days < 1:
++            raise HTTPException(status_code=422, detail="days يجب أن يكون يومًا واحدًا على الأقل.")
++        church_id = self.church_id()
++        assignment_rows = (
++            scope_visit_assignments(
++                self.db,
++                self.db.query(UserAssignment, Person, Role.name),
++                self.user,
++                church_id=church_id,
++            )
++            .join(Person, Person.id == UserAssignment.person_id)
++            .join(Role, Role.id == UserAssignment.role_id)
++            .filter(
++                UserAssignment.is_active.is_(True),
++                Role.name.in_(("BOY", "TEACHER")),
++            )
++            .order_by(UserAssignment.person_id, UserAssignment.id)
++            .all()
++        )
++        people: dict[int, tuple[Person, int | None, int]] = {}
++        for assignment, person, role_name in assignment_rows:
++            if class_id is not None and assignment.class_id != class_id:
++                continue
++            priority = 0 if role_name == "BOY" else 1
++            existing = people.get(person.id)
++            if existing is None or priority < existing[2]:
++                people[person.id] = (person, assignment.class_id, priority)
++        if class_id is not None:
++            klass = (
++                scope_church(
++                    self.db.query(SchoolClass), SchoolClass, self.user
++                )
++                .filter(
++                    SchoolClass.id == class_id,
++                    SchoolClass.church_id == church_id,
++                )
++                .first()
++            )
++            if klass is None:
++                raise HTTPException(status_code=404, detail="الفصل غير موجود في الكنيسة.")
++        now = datetime.now(CAIRO)
++        today = now.date()
++        threshold = today - timedelta(days=days)
++        person_ids = list(people)
++        latest_by_person: dict[int, Visit] = {}
++        upcoming_person_ids: set[int] = set()
++        if person_ids:
++            visits_query = self.db.query(Visit).join(
++                UserAssignment,
++                UserAssignment.id == Visit.father_assignment_id,
++            ).options(
++                joinedload(Visit.father_assignment).joinedload(
++                    UserAssignment.person
++                )
++            )
++            visits = (
++                scope_visit_assignments(
++                    self.db, visits_query, self.user, church_id=church_id
++                )
++                .filter(Visit.person_id.in_(person_ids))
++                .order_by(Visit.visit_date.desc(), Visit.id.desc())
++                .all()
++            )
++            for visit in visits:
++                latest_by_person.setdefault(visit.person_id, visit)
++            upcoming_query = self.db.query(VisitRequest.person_id).join(
++                UserAssignment,
++                UserAssignment.id == VisitRequest.father_assignment_id,
++            )
++            upcoming_person_ids = {
++                person_id
++                for (person_id,) in scope_visit_assignments(
++                    self.db, upcoming_query, self.user, church_id=church_id
++                )
++                .filter(
++                    VisitRequest.person_id.in_(person_ids),
++                    VisitRequest.status == VisitReqStatus.APPROVED,
++                    (
++                        (VisitRequest.visit_date > today)
++                        | (
++                            (VisitRequest.visit_date == today)
++                            & (
++                                VisitRequest.visit_time
++                                >= now.time().replace(tzinfo=None)
++                            )
++                        )
++                    ),
++                )
++                .distinct()
++                .all()
++            }
++        result = []
++        for person, person_class_id, _ in people.values():
++            latest = latest_by_person.get(person.id)
++            last_date = latest.visit_date if latest else None
++            next_date = latest.next_visit_date if latest else None
++            days_since = (today - last_date).days if last_date else None
++            if latest is None:
++                visit_status = "never"
++            elif (next_date is not None and next_date < today) or (
++                next_date is None and last_date < threshold
++            ):
++                visit_status = "overdue"
++            else:
++                visit_status = "regular"
++            upcoming = person.id in upcoming_person_ids
++            if status_filter is not None and status_filter != visit_status:
++                continue
++            result.append(
++                {
++                    "person_id": person.id,
++                    "name": person.full_name,
++                    "class_id": person_class_id,
++                    "last_visit_date": last_date,
++                    "last_father_name": (
++                        latest.father_assignment.person.full_name if latest else None
++                    ),
++                    "next_visit_date": next_date,
++                    "days_since_last": days_since,
++                    "status": visit_status,
++                    "has_upcoming_request": upcoming,
++                }
++            )
++        order = {"overdue": 0, "never": 1, "regular": 2}
++
++        def sort_date(row: dict) -> date:
++            next_date = row["next_visit_date"]
++            if (
++                row["status"] == "overdue"
++                and next_date is not None
++                and next_date < today
++            ):
++                return next_date
++            return row["last_visit_date"] or date.min
++
++        result.sort(
++            key=lambda row: (
++                order[row["status"]],
++                sort_date(row),
++                row["name"].casefold(),
++            )
++        )
++        return result
+diff --git a/app/models/__init__.py b/app/models/__init__.py
+index e7ed221..abd9ade 100644
+--- a/app/models/__init__.py
++++ b/app/models/__init__.py
+@@ -24,6 +24,16 @@ _MODEL_MODULES = {
+     "TripAttendance": "app.features.trip_attendance.models.trip_attendance",
+     "User": "app.features.user.models.user",
+     "UserAssignment": "app.features.user_assignment.models.user_assignment",
++    "Visit": "app.features.visits.models.visit",
++    "VisitRequest": "app.features.visits.models.visit",
++    "VisitTimeSheet": "app.features.visits.models.visit",
++    "InventoryCategory": "app.features.inventory.models.inventory",
++    "InventoryItem": "app.features.inventory.models.inventory",
++    "InventoryMovement": "app.features.inventory.models.inventory",
++    "InventoryRequest": "app.features.inventory.models.inventory",
++    "InventoryRequestLine": "app.features.inventory.models.inventory",
++    "InventoryIssue": "app.features.inventory.models.inventory",
++    "InventoryIssueLine": "app.features.inventory.models.inventory",
+ }
+ 
+ 
+diff --git a/app/models/enums.py b/app/models/enums.py
+index 39f947a..b261006 100644
+--- a/app/models/enums.py
++++ b/app/models/enums.py
+@@ -22,8 +22,34 @@ class RoleEnum(str, Enum):
+     ADMIN = "admin"
+     GENERAL_ADMIN = "general_admin"
+     ABONA = "abona"
++    ASSISTANT = "assistant"
++    INVENTORY_ASSISTANT = "inventory_assistant"
+     SUPER_ADMIN = "super_admin"
+ 
++
++class VisitReqStatus(str, Enum):
++    PENDING = "pending"
++    APPROVED = "approved"
++    REJECTED = "rejected"
++    CANCELLED = "cancelled"
++
++
++class InvMovementType(str, Enum):
++    IN = "in"
++    OUT = "out"
++    RETURN = "return"
++    WRITE_OFF = "write_off"
++    ADJUST = "adjust"
++
++
++class InvRequestStatus(str, Enum):
++    PENDING = "pending"
++    APPROVED = "approved"
++    REJECTED = "rejected"
++    CANCELLED = "cancelled"
++    COMPLETED = "completed"
++
++
+ ROLE_ENUM_NAME = "role_enum"
+ SUBSCRIPTION_TYPE_ENUM_NAME = "subscription_type_enum"
+ 
+diff --git a/app/routes/__init__.py b/app/routes/__init__.py
+index 3be4083..af0985c 100644
+--- a/app/routes/__init__.py
++++ b/app/routes/__init__.py
+@@ -21,6 +21,8 @@ from app.features.teacher_check.routes import router as teacher_checks_router
+ from app.features.trip_attendance.routes import router as trip_attendance_router
+ from app.features.trip.routes import router as trips_router
+ from app.features.user_assignment.routes import router as user_assignments_router
++from app.features.visits.routes import router as visits_router
++from app.features.inventory.routes import router as inventory_router
+ 
+ __all__ = [
+     "base_router",
+@@ -44,4 +46,6 @@ __all__ = [
+     "task_values_router",
+     "user_assignments_router",
+     "dashboard_router",
++    "visits_router",
++    "inventory_router",
+ ]
+diff --git a/tests/test_inventory_domain.py b/tests/test_inventory_domain.py
+new file mode 100644
+index 0000000..9c035c5
+--- /dev/null
++++ b/tests/test_inventory_domain.py
+@@ -0,0 +1,151 @@
++import os
++import unittest
++from types import SimpleNamespace
++from unittest.mock import patch
++
++os.environ.setdefault("DATABASE_URL", "sqlite://")
++
++from fastapi import HTTPException
++from pydantic import ValidationError
++
++from app.main import app as _app
++from app.features.inventory.services import InventoryService
++from app.features.inventory.schemas.inventory import InventoryItemCreate
++from app.models.enums import InvMovementType, InvRequestStatus, RoleEnum
++
++
++class InventoryDomainTests(unittest.TestCase):
++    def setUp(self):
++        self.ledger = []
++        self.service = InventoryService(
++            SimpleNamespace(add=self.ledger.append),
++            SimpleNamespace(id=10),
++        )
++        self.item = SimpleNamespace(
++            id=3, church_id=2, name="سبورة", qty_on_hand=0
++        )
++
++    def test_request_is_completed_after_all_approved_units_are_issued(self):
++        request = SimpleNamespace(
++            status=InvRequestStatus.APPROVED,
++            lines=[
++                SimpleNamespace(qty_approved=12, qty_issued=12),
++                SimpleNamespace(qty_approved=0, qty_issued=0),
++            ],
++        )
++
++        InventoryService._complete_request_if_issued(request)
++
++        self.assertEqual(request.status, InvRequestStatus.COMPLETED)
++
++    def test_approval_returns_shortage_when_two_requests_compete_for_five_units(self):
++        item = SimpleNamespace(id=1, name="قلم", qty_on_hand=5)
++
++        shortages = InventoryService._availability_shortages(
++            {1: item}, {1: 3}, {1: 3}
++        )
++
++        self.assertEqual(
++            shortages,
++            [
++                {
++                    "item_id": 1,
++                    "item_name": "قلم",
++                    "available": 2,
++                    "requested_to_approve": 3,
++                }
++            ],
++        )
++        self.assertEqual(
++            InventoryService._availability_shortages({1: item}, {1: 3}, {1: 2}),
++            [],
++        )
++
++    def test_ledger_reverses_voided_issue_and_preserves_balance(self):
++        self.service._apply_movement(self.item, InvMovementType.IN, 10)
++        self.service._apply_movement(self.item, InvMovementType.OUT, -2)
++        self.assertEqual(self.item.qty_on_hand, 8)
++
++        self.service._apply_movement(self.item, InvMovementType.IN, 2)
++
++        self.assertEqual(self.item.qty_on_hand, 10)
++        self.assertEqual(sum(movement.qty for movement in self.ledger), 10)
++
++    def test_issue_cannot_be_voided_after_any_return_or_loss(self):
++        returned_line = SimpleNamespace(qty_returned=1, qty_lost=0)
++
++        with self.assertRaises(HTTPException) as raised:
++            InventoryService._assert_issue_voidable([returned_line])
++
++        self.assertEqual(raised.exception.status_code, 409)
++
++    def test_movement_ledger_keeps_on_hand_equal_to_sum_after_each_change(self):
++        changes = (
++            (InvMovementType.IN, 100),
++            (InvMovementType.OUT, -12),
++            (InvMovementType.RETURN, 1),
++            (InvMovementType.ADJUST, -2),
++            (InvMovementType.WRITE_OFF, -1),
++        )
++        for movement_type, qty in changes:
++            self.service._apply_movement(self.item, movement_type, qty)
++            self.assertEqual(
++                self.item.qty_on_hand,
++                sum(movement.qty for movement in self.ledger),
++            )
++
++    def test_movement_refuses_negative_stock(self):
++        with self.assertRaises(HTTPException) as raised:
++            self.service._apply_movement(self.item, InvMovementType.OUT, -1)
++        self.assertEqual(raised.exception.status_code, 409)
++        self.assertEqual(self.item.qty_on_hand, 0)
++        self.assertEqual(self.ledger, [])
++
++    def test_item_rows_are_sorted_before_for_update_locking(self):
++        events = []
++        rows = [
++            SimpleNamespace(id=3),
++            SimpleNamespace(id=1),
++        ]
++
++        class FakeQuery:
++            def filter(self, *args):
++                return self
++
++            def order_by(self, column):
++                events.append("ordered")
++                return self
++
++            def with_for_update(self):
++                events.append("locked")
++                return self
++
++            def all(self):
++                return rows
++
++        self.service.user = SimpleNamespace(
++            id=10, church_id=2, role=RoleEnum.TEACHER
++        )
++        with patch(
++            "app.features.inventory.services.scope_church",
++            side_effect=lambda query, model, user: query,
++        ):
++            self.service.db = SimpleNamespace(query=lambda model: FakeQuery())
++            found = self.service._lock_items([3, 1, 3])
++
++        self.assertEqual(events, ["ordered", "locked"])
++        self.assertEqual(set(found), {1, 3})
++
++    def test_return_cannot_record_zero_units(self):
++        from app.features.inventory.schemas.inventory import InventoryReturnLine
++
++        with self.assertRaises(ValidationError):
++            InventoryReturnLine(issue_line_id=1)
++
++    def test_item_balance_cannot_be_set_in_create_payload(self):
++        with self.assertRaises(ValidationError):
++            InventoryItemCreate(name="كرة", qty_on_hand=20)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/test_visits_domain.py b/tests/test_visits_domain.py
+new file mode 100644
+index 0000000..171bee7
+--- /dev/null
++++ b/tests/test_visits_domain.py
+@@ -0,0 +1,125 @@
++import os
++import unittest
++from datetime import time
++from types import SimpleNamespace
++from unittest.mock import MagicMock, patch
++
++os.environ.setdefault("DATABASE_URL", "sqlite://")
++
++from fastapi import HTTPException
++from pydantic import ValidationError
++
++from app.features.visits.schemas.visit import VisitCreate, VisitOut, VisitRequestCreate
++from app.features.visits.services import VisitService
++from app.core.data.common import is_assistant, my_father_assignment
++from app.models.enums import RoleEnum
++
++
++class VisitDomainTests(unittest.TestCase):
++    def test_adjacent_appointments_do_not_overlap(self):
++        self.assertFalse(
++            VisitService._overlaps(time(16, 0), time(16, 25), time(16, 25), time(16, 50))
++        )
++        self.assertTrue(
++            VisitService._overlaps(time(16, 0), time(16, 26), time(16, 25), time(16, 50))
++        )
++
++    def test_booking_duration_ends_at_expected_time(self):
++        self.assertEqual(
++            VisitService._time_end(time(16, 0), 25),
++            time(16, 25),
++        )
++
++    def test_booking_duration_cannot_roll_into_next_day(self):
++        with self.assertRaises(HTTPException) as raised:
++            VisitService._time_end(time(23, 50), 20)
++        self.assertEqual(raised.exception.status_code, 422)
++
++    def test_request_duration_is_limited_to_five_through_thirty_minutes(self):
++        with self.assertRaises(ValidationError):
++            VisitRequestCreate(
++                father_id=1,
++                person_id=2,
++                visit_date="2026-12-10",
++                visit_time="16:00",
++                minutes=31,
++            )
++
++    def test_next_visit_cannot_precede_recorded_visit(self):
++        with self.assertRaises(ValidationError):
++            VisitCreate(
++                person_id=2,
++                visit_date="2026-12-10",
++                next_visit_date="2026-12-09",
++            )
++
++    def test_non_author_visit_shape_omits_note(self):
++        service = VisitService(None, SimpleNamespace(id=1))
++        visit = SimpleNamespace(
++            id=3,
++            father_assignment_id=4,
++            father_assignment=SimpleNamespace(
++                person=SimpleNamespace(full_name="Abouna")
++            ),
++            person_id=5,
++            person=SimpleNamespace(full_name="Person"),
++            visit_date="2026-12-10",
++            next_visit_date=None,
++            request_id=None,
++            note="private",
++        )
++        self.assertNotIn("note", service._visit_out(visit, include_note=False))
++        self.assertEqual(service._visit_out(visit, include_note=True)["note"], "private")
++        self.assertNotIn("note", VisitOut.model_fields)
++
++    def test_only_the_recording_father_can_receive_note(self):
++        visit = SimpleNamespace(father_assignment_id=4)
++        father = SimpleNamespace(
++            id=3, person_id=1, church_id=2, role=RoleEnum.ABONA
++        )
++        assistant = SimpleNamespace(
++            id=2, person_id=1, church_id=2, role=RoleEnum.ASSISTANT
++        )
++        person = SimpleNamespace(
++            id=4, person_id=5, church_id=2, role=RoleEnum.USER
++        )
++        super_admin = SimpleNamespace(
++            id=5,
++            person_id=None,
++            church_id=None,
++            selected_church_id=2,
++            role=RoleEnum.SUPER_ADMIN,
++        )
++        with patch(
++            "app.features.visits.services.my_father_assignment",
++            return_value=SimpleNamespace(id=4),
++        ):
++            self.assertTrue(VisitService(None, father)._may_view_note(visit))
++        with patch(
++            "app.features.visits.services.my_father_assignment",
++            return_value=None,
++        ):
++            self.assertFalse(VisitService(None, person)._may_view_note(visit))
++            self.assertFalse(VisitService(None, assistant)._may_view_note(visit))
++        self.assertFalse(VisitService(None, super_admin)._may_view_note(visit))
++
++    def test_visit_privileges_follow_active_assignments_not_account_role(self):
++        user = SimpleNamespace(
++            id=1,
++            person_id=4,
++            church_id=2,
++            role=RoleEnum.TEACHER,
++        )
++        query = MagicMock()
++        query.join.return_value = query
++        query.filter.return_value = query
++        query.order_by.return_value = query
++        assignment = SimpleNamespace(id=9)
++        query.first.return_value = assignment
++        db = SimpleNamespace(query=lambda model: query)
++        self.assertIs(my_father_assignment(db, user), assignment)
++        self.assertTrue(is_assistant(db, user, 2))
++
++
++if __name__ == "__main__":
++    unittest.main()

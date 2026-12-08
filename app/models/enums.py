@@ -98,7 +98,7 @@ class VisitReqStatus(str, Enum):
 
 
 class SkillEnum(str, Enum):
-    """مهارات الولد - predefined skills + 'أخرى'."""
+    """مهارات الولد - predefined skills  'أخرى'."""
     ACTING = "تمثيل"
     DRAWING = "رسم"
     COLORING = "تلوين"
@@ -112,3 +112,24 @@ class SkillEnum(str, Enum):
     OTHER = "أخرى"
 
 SKILL_ENUM_NAME = "skill_enum"
+
+
+class InvMovementType(str, Enum):
+    IN = "in"
+    OUT = "out"
+    RETURN = "return"
+    WRITE_OFF = "write_off"
+    ADJUST = "adjust"
+
+
+class InvRequestStatus(str, Enum):
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    CANCELLED = "cancelled"
+    COMPLETED = "completed"
+
+
+ ROLE_ENUM_NAME = "role_enum"
+ SUBSCRIPTION_TYPE_ENUM_NAME = "subscription_type_enum"
+ 
