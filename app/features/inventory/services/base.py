@@ -5,7 +5,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 from fastapi import BackgroundTasks, HTTPException
-from sqlalchemy import func, or_
+from sqlalchemy import case, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Query, joinedload
 from app.config.logger import get_logger
@@ -202,38 +202,45 @@ class InventoryBaseMixin:
             )
         return found
 
-    def _reserved_by_items(self, item_ids: list[int]) -> dict[int, int]:
+    def _reserved_by_items(
+        self, item_ids: list[int], *, exclude_request_id: int | None = None
+    ) -> dict[int, int]:
+        """الكمية المحجوزة لكل صنف.
+
+        الطلب **المعلّق** بيحجز الكمية المطلوبة على طول، فالصنف بيختفي من
+        «المتاح» من لحظة الطلب. لما يتقبل الحجز بيبقى بالكمية المقبولة، ولما
+        يتسلم الكمية بتخرج من المخزن (`qty_issued`) فالحجز بيرجع صفر، ولو رجعت
+        بالتسليم المسترجع الرصيد بيرجع والمتاح بيزيد تاني. الطلب المرفوض أو
+        الملغي مش محجوز.
+        """
         if not item_ids:
             return {}
+        reserved_qty = case(
+            (
+                InventoryRequest.status == InvRequestStatus.PENDING,
+                InventoryRequestLine.qty_requested,
+            ),
+            else_=func.coalesce(InventoryRequestLine.qty_approved, 0)
+            - InventoryRequestLine.qty_issued,
+        )
         query = (
             self.db.query(
                 InventoryRequestLine.item_id,
-                func.coalesce(
-                    func.sum(
-                        InventoryRequestLine.qty_approved
-                        - InventoryRequestLine.qty_issued
-                    ),
-                    0,
-                ),
+                func.coalesce(func.sum(reserved_qty), 0),
             )
             .join(
                 InventoryRequest,
                 InventoryRequest.id == InventoryRequestLine.request_id,
             )
         )
-        rows = (
-            scope_church(
-                query, InventoryRequest, self.user
-            )
-            .filter(
-                InventoryRequest.church_id == self.church_id(),
-                InventoryRequest.status == ACTIVE_RESERVATION_STATUS,
-                InventoryRequestLine.item_id.in_(item_ids),
-                InventoryRequestLine.qty_approved > 0,
-            )
-            .group_by(InventoryRequestLine.item_id)
-            .all()
+        query = scope_church(query, InventoryRequest, self.user).filter(
+            InventoryRequest.church_id == self.church_id(),
+            InventoryRequest.status.in_(RESERVATION_STATUSES),
+            InventoryRequestLine.item_id.in_(item_ids),
         )
+        if exclude_request_id is not None:
+            query = query.filter(InventoryRequest.id != exclude_request_id)
+        rows = query.group_by(InventoryRequestLine.item_id).all()
         return {int(item_id): int(qty or 0) for item_id, qty in rows}
 
     def _reserved(self, item_id: int) -> int:
@@ -278,7 +285,8 @@ class InventoryBaseMixin:
             "description": item.description,
             "qty_on_hand": item.qty_on_hand,
             "reserved": reserved,
-            "available": item.qty_on_hand - reserved,
+            # حجز أكتر من الرصيد (طلبات معلّقة كتير) بيتعرض صفر مش رقم سالب.
+            "available": max(0, item.qty_on_hand - reserved),
             "is_low": (
                 item.low_stock_threshold is not None
                 and item.qty_on_hand <= item.low_stock_threshold

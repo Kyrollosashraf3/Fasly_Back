@@ -346,6 +346,8 @@ class VisitBaseMixin:
             "father_name": request.father.person.full_name,
             "person_id": request.person_id,
             "person_name": request.person.full_name,
+            "person_phone": request.person.phone,
+            "person_phone_2": request.person.phone_2,
             "requested_by": request.requested_by,
             "requested_by_name": (
                 request.requester.display_name if request.requester else None

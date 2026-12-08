@@ -59,6 +59,9 @@ from app.models.enums import InvMovementType, InvRequestStatus
 logger = get_logger(__name__)
 CAIRO = ZoneInfo("Africa/Cairo")
 ACTIVE_RESERVATION_STATUS = InvRequestStatus.APPROVED
+#: الحالات اللي بتحجز من المتاح: المعلّق (الكمية المطلوبة) والمقبول (المتبقي
+#: بعد التسليم). المرفوض والملغي والمكتمل مش محجوزين.
+RESERVATION_STATUSES = (InvRequestStatus.PENDING, InvRequestStatus.APPROVED)
 
 def send_inventory_notification(
     church_id: int,

@@ -157,7 +157,10 @@ class FollowUpService(BaseService):
                 ),
             )
 
-        if self._role_name(subject) == "BOY":
+        if self.user.role == RoleEnum.ABONA:
+            # أبونا بيفتقد أي حد في كنيسته، في أي فصل.
+            ensure_my_church(self.db, self.user, subject.church_id)
+        elif self._role_name(subject) == "BOY":
             self._authorize_boy_follow_up(follower, subject)
         else:
             self._authorize_servant_follow_up(follower, subject)
@@ -218,7 +221,12 @@ class FollowUpService(BaseService):
                 )
             follower = self._resolve_assignment(
                 data.teacher_assignment_id,
-                allowed_roles=VISITOR_ROLES,
+                # أبونا هو اللي بيفتقد، فتعيينه ABONA مش TEACHER.
+                allowed_roles=(
+                    VISITOR_ROLES + ("ABONA",)
+                    if self.user.role == RoleEnum.ABONA
+                    else VISITOR_ROLES
+                ),
                 label="Visitor assignment",
             )
             subject = self._resolve_assignment(

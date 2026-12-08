@@ -142,6 +142,8 @@ class VisitMixin:
         self.db.add(visit)
         self._commit_visit_conflict("create visit record")
         self.db.refresh(visit)
+        # «تاريخ الاعتراف الجاي» بيتحول لطلب حجز مقبول عند نفس أبونا.
+        self._auto_request_next(father, person, data.next_visit_date)
         visit = self._get_visit(visit.id)
         return self._visit_out(visit, include_note=True)
 
@@ -164,7 +166,112 @@ class VisitMixin:
         if "note" in data.model_fields_set:
             visit.note = data.note
         self._commit_visit_conflict(f"update visit id={visit_id}")
+        # تعديل التاريخ الجاي بيحجز الميعاد الجديد برضه.
+        if next_date is not None and next_date != visit.visit_date:
+            father = self._father(visit.father_assignment_id)
+            self._auto_request_next(father, visit.person, next_date)
         return self._visit_out(self._get_visit(visit_id), include_note=True)
+
+    #: طول الميعاد اللي بيتعمل أوتوماتيك من «تاريخ الاعتراف الجاي».
+    AUTO_REQUEST_MINUTES = 20
+    #: لو أبونا ملوش نافذة في اليوم ده، الميعاد المحاول يتقرح من هنا.
+    AUTO_REQUEST_START = time(10, 0)
+    #: آخر بداية ميعاد ممكنة في اليوم الافتراضي.
+    AUTO_REQUEST_LAST = time(21, 0)
+
+    def _auto_request_next(
+        self, father: UserAssignment, person: Person, next_date: date | None
+    ) -> None:
+        """يحوّل «تاريخ الاعتراف الجاي» لطلب حجز مقبول عند نفس أبونا.
+
+        أبونا هو اللي مدخله، فالطلب بيتسجل مقبول على طول عشان السكرتارية تشوفه
+        من غير موافقة تانية، وحتى لو اليوم مش ضمن نوافذ السكرتارية. المهم إن
+        الميعاد يبقى فاضي: لو اليوم كله محجوز، مفيش طلب بيتعمل والميعاد بيتساب
+        للاعتراف بس.
+        """
+        if next_date is None or next_date < datetime.now(CAIRO).date():
+            return
+        already = (
+            self.db.query(VisitRequest.id)
+            .filter(
+                VisitRequest.person_id == person.id,
+                VisitRequest.visit_date == next_date,
+                VisitRequest.status.in_(ACTIVE_REQUEST_STATUSES),
+            )
+            .first()
+        )
+        if already is not None:
+            return
+        start = self._first_free_start(father, person, next_date)
+        if start is None:
+            return
+        self.db.add(
+            VisitRequest(
+                father_assignment_id=father.id,
+                person_id=person.id,
+                requested_by=self.user_id,
+                visit_date=next_date,
+                visit_time=start,
+                minutes=self.AUTO_REQUEST_MINUTES,
+                status=VisitReqStatus.APPROVED,
+                responded_at=datetime.now(CAIRO),
+                responded_by=self.user_id,
+            )
+        )
+        self._commit_visit_conflict("auto visit request from next date")
+
+    def _first_free_start(
+        self, father: UserAssignment, person: Person, day: date
+    ) -> time | None:
+        """أول ميعاد فاضي في يوم معيّن: داخل نوافذ أبونا لو موجودة، وإلا افتراضي."""
+        starts: list[time] = []
+        slots = (
+            self.db.query(VisitTimeSheet)
+            .filter(
+                VisitTimeSheet.father_assignment_id == father.id,
+                VisitTimeSheet.date == day,
+            )
+            .order_by(VisitTimeSheet.time_from)
+            .all()
+        )
+        step = timedelta(minutes=self.AUTO_REQUEST_MINUTES)
+        for slot in slots:
+            cursor = datetime.combine(day, slot.time_from)
+            limit = datetime.combine(day, slot.time_to)
+            while cursor + step <= limit:
+                starts.append(cursor.time())
+                cursor += step
+        if not starts:
+            cursor = datetime.combine(day, self.AUTO_REQUEST_START)
+            limit = datetime.combine(day, self.AUTO_REQUEST_LAST)
+            while cursor + step <= limit:
+                starts.append(cursor.time())
+                cursor += step
+        busy = (
+            self.db.query(VisitRequest)
+            .filter(
+                VisitRequest.visit_date == day,
+                VisitRequest.status.in_(ACTIVE_REQUEST_STATUSES),
+                or_(
+                    VisitRequest.father_assignment_id == father.id,
+                    VisitRequest.person_id == person.id,
+                ),
+            )
+            .all()
+        )
+        for start in starts:
+            end = self._time_end(start, self.AUTO_REQUEST_MINUTES)
+            if all(
+                not self._overlaps(
+                    start,
+                    end,
+                    row.visit_time,
+                    self._time_end(row.visit_time, row.minutes),
+                )
+                for row in busy
+            ):
+                return start
+        return None
 
     def delete_visit(self, visit_id: int) -> None:
         visit = self._get_visit(visit_id)

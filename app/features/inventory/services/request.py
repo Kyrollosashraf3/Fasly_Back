@@ -229,7 +229,10 @@ class InventoryRequestMixin:
             approved_values[line.id] = quantity
             if line.item_id is not None:
                 desired[line.item_id] = desired.get(line.item_id, 0) + quantity
-        reserved = self._reserved_by_items(list(items))
+        # الطلب نفسه محجوز (معلّق) — بنستثنيه عشان مايتحسبش مرتين.
+        reserved = self._reserved_by_items(
+            list(items), exclude_request_id=request.id
+        )
         shortages = self._availability_shortages(items, reserved, desired)
         if shortages:
             raise HTTPException(

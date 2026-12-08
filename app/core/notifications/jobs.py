@@ -45,6 +45,8 @@ from app.features.person.models.person import Person
 from app.features.role.models.role import Role
 from app.features.user.models.user import User
 from app.features.user_assignment.models.user_assignment import UserAssignment
+from app.features.visits.models import VisitReq
+from app.models.enums import VisitReqStatus
 
 logger = get_logger(__name__)
 
@@ -62,6 +64,9 @@ LATE_WINDOW = timedelta(minutes=90)
 KEEP_DAYS = 14
 
 WEDNESDAY = 2  # date.weekday(): Monday is 0.
+
+#: The hour the confession reminders go out (two days and one day before).
+VISIT_REMINDER_HOUR = 10
 
 #: The pages a tap opens. ``class_id`` is filled in per audience. A birthday
 #: needs no window in the link: the page's own default (two weeks) holds today.
@@ -421,6 +426,63 @@ def _wednesday_reminder(db: Session, now: datetime) -> None:
 # ---------------------------------------------------------------- the loop
 
 
+def _visit_reminders(db: Session, now: datetime) -> None:
+    """Two days and one day before a confession: remind the person booked.
+
+    The person hears it if he has a login in the church (his own bell and
+    phone); the booking's requester hears it too, because a boy booked by his
+    servant otherwise hears nothing.
+    """
+    if not _due(now, VISIT_REMINDER_HOUR):
+        return
+    for days, label in ((2, "بعد يومين"), (1, "بكرة")):
+        day = now.date() + timedelta(days=days)
+        rows = (
+            db.query(VisitReq, UserAssignment.church_id)
+            .join(
+                UserAssignment,
+                UserAssignment.id == VisitReq.father_assignment_id,
+            )
+            .filter(
+                VisitReq.visit_date == day,
+                VisitReq.status.in_(
+                    (VisitReqStatus.PENDING, VisitReqStatus.APPROVED)
+                ),
+            )
+            .all()
+        )
+        for request, church_id in rows:
+            log = _claim(
+                db,
+                church_id=church_id,
+                kind="visit_reminder",
+                day=now.date(),
+                title="فصلي بيفكرك - ميعاد اعتراف",
+                body=(
+                    f"ميعاد اعترافك {label} يوم {request.visit_date} "
+                    f"الساعة {request.visit_time:%H:%M}."
+                ),
+                link="#/visits",
+                class_id=None,
+                part=str(request.id),
+            )
+            if log is None:
+                continue
+            people_ids = {request.person_id}
+            users = (
+                db.query(User)
+                .filter(
+                    User.church_id == church_id,
+                    User.person_id.in_(people_ids),
+                )
+                .all()
+            )
+            requester = db.get(User, request.requested_by)
+            if requester is not None and all(u.id != requester.id for u in users):
+                users.append(requester)
+            _fire(db, log, [], users)
+
+
 def _purge(db: Session, now: datetime) -> None:
     """Throw away messages older than ``KEEP_DAYS`` - two weeks, then gone.
 
@@ -461,6 +523,7 @@ def run_due_jobs() -> None:
             _follow_up_reminder(db, now)
             _birthday_reminder(db, now)
             _wednesday_reminder(db, now)
+            _visit_reminders(db, now)
     except Exception:
         db.rollback()
         logger.exception("scheduled notifications failed")
