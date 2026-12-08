@@ -32,7 +32,7 @@ from app.features.role.models.role import Role
 from app.features.school_class.models.school_class import SchoolClass
 from app.features.user.models.user import User
 from app.features.user_assignment.models.user_assignment import UserAssignment
-from app.features.visits.models.visit import Visit, VisitRequest, VisitTimeSheet
+from app.features.visits.models import Visit, VisitReq, VisitTimeSheet
 from app.features.visits.schemas.visit import (
     VisitCreate,
     VisitRequestApprove,

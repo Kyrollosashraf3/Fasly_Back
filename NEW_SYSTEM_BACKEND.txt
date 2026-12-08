@@ -75,3 +75,77 @@
    التطبيق بعد ذلك؛ لا تُنشئ صف ASSISTANT بديلًا.
 4. create_all() ينشئ الجداول وقيود CHECK العادية، لكنه لا ينشئ الفهرسين الجزئيين
    أو قيود الاستبعاد؛ لذلك يجب تنفيذ أوامر الفهارس وNEW_SYSTEM.sql بعده.
+
+
+النظام الفصلي - الفقرات (Lessons)
+=================================
+
+الجداول
+-------
+- lesson: مكتبة فقرات الكنيسة (constant / dynamic / once).
+  kind varchar + CHECK، وweekday (1..7) للثابتة فقط، وminutes اقتراح للمدة.
+- lesson_assign: ظهور فقرة في فصل بيوم: المدة الفعلية والترتيب وis_skipped.
+  فريد (lesson_id, class_id, date)؛ التخطي بدل الحذف يحفظ الفقرة الثابتة.
+- mission: الخادم المسؤول عن توزيع (teacher_user_assign_id = user_assigns.id).
+  فريد (lesson_assign_id, teacher_user_assign_id).
+- الكنيسة تُقرأ من lesson.church_id؛ التوزيع والمهمة يتبعان الفقرة والفصل.
+- المنطقة الزمنية Africa/Cairo لحساب "النهاردة"، والأيام ISO (الاثنين=1، الجمعة=5).
+
+الصلاحيات
+---------
+- ensure_lesson_writer: general_admin أو super_admin لإنشاء/تعديل/حذف الثابتة والمتحركة.
+- ensure_class_planner: admin لفصله، general_admin لفصول managed_class_ids، super_admin.
+- can_see_class_plan: المخططون + abona (قراءة خطة الفصل).
+- الأمين العام: يوزّع الفقرات على فصوله. أمين الفصل: يوزّع الخدام، ويعدل
+  تاريخ/مدة/ترتيب/تخطي فقرات فصله، ويضيف فقرة once لفصله فقط.
+- القراءة: المكتبة لـ general_admin/super_admin/abona، الخطة لمن يراها،
+  ومهامي لأي خادم (غير BOY). أي شيء خارج الكنيسة/الفصل = 404.
+
+المسارات
+--------
+- GET    /lesson-types
+- GET    /lessons?kind=&q=&is_active=&class_id=&date_from=&date_to=
+- POST   /lessons
+- GET    /lessons/{id}
+- PATCH  /lessons/{id}
+- DELETE /lessons/{id}
+- POST   /lessons/{id}/assignments   (body: {items:[{class_id,date,minutes?,sort_order?}]})
+- PATCH  /lesson-assigns/{id}
+- DELETE /lesson-assigns/{id}?force=true
+- PUT    /lesson-assigns/{id}/missions   (body: {teacher_ids:[...]})
+- GET    /plan?class_id=&date_from=&date_to=
+- POST   /plan/reorder
+- GET    /plan/overview?date_from=&date_to=
+- GET    /missions?assign_id=&teacher_id=&class_id=&date_from=&date_to=
+- GET    /missions/mine?date_from=&date_to=
+
+قواعد تشغيلية
+-------------
+- الفقرة الثابتة تتولد تلقائيًا: ensure_constants في GET /plan و/plan/overview،
+  idempotent بقيد (lesson_id, class_id, date) وON CONFLICT DO NOTHING على Postgres.
+  التوليد يبدأ من تاريخ إنشاء الفقرة، ومدى التاريخ أقصاه 92 يومًا (وإلا 422).
+- constant: assignments ممنوعة (422)، weekday الافتراضي 5، والحذف الفعلي لتوزيعها
+  ممنوع (422) — استخدم is_skipped. تعطيل الفقرة يحذف توزيعاتها المستقبلية التي
+  ليس عليها mission ويترك الباقي.
+- once: assignments إلزامية، وأمين الفصل يقدر ينشئها لفصله فقط بفصل/فصل واحد.
+- minutes في التوزيع تُملأ من الفقرة، وإن بقيت فارغة في dynamic/once = 422.
+- PUT missions يستبدل المجموعة: الخادم لازم تعيين نشط، دوره غير BOY، ونفس فصل
+  التوزيع والكنيسة، وإلا 422. المهام المتعددة مسموحة.
+- تعديل date/minutes لتوزيع عليه خدام يرسل إشعارًا؛ فشل الإشعار لا يفشل العملية.
+- حذف فقرة عليها mission = 409، وحذف توزيع عليه mission بدون force = 409.
+- reorder يضع sort_order = (index+1)*10، ويشترط كل توزيعات اليوم للفصل.
+
+ترحيل PostgreSQL (إضافة إلى ما سبق)
+------------------------------------
+   CREATE INDEX IF NOT EXISTS ix_lesson_assign_class_date
+     ON lesson_assign (class_id, date);
+
+   CREATE INDEX IF NOT EXISTS ix_mission_teacher
+     ON mission (teacher_user_assign_id);
+
+   ALTER TABLE lesson ADD CONSTRAINT ck_lesson_kind_weekday CHECK (
+     (kind = 'constant' AND weekday BETWEEN 1 AND 7)
+     OR (kind <> 'constant' AND weekday IS NULL));
+
+الجداول والقيود والفهارس العادية تُنشأ من create_all() عند تشغيل التطبيق.
+اختبارات السيناريوهات في tests/test_lessons_domain.py.

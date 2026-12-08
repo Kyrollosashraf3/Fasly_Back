@@ -24,6 +24,7 @@ class RoleEnum(str, Enum):
     ABONA = "abona"
     SUPER_ADMIN = "super_admin"
     ASSISTANT = "assistant"
+    INVENTORY_ASSISTANT = "inventory_assistant"
 
 ROLE_ENUM_NAME = "role_enum"
 SUBSCRIPTION_TYPE_ENUM_NAME = "subscription_type_enum"
@@ -130,6 +131,6 @@ class InvRequestStatus(str, Enum):
     COMPLETED = "completed"
 
 
- ROLE_ENUM_NAME = "role_enum"
- SUBSCRIPTION_TYPE_ENUM_NAME = "subscription_type_enum"
+ROLE_ENUM_NAME = "role_enum"
+SUBSCRIPTION_TYPE_ENUM_NAME = "subscription_type_enum"
  

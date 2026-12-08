@@ -1207,6 +1207,92 @@ def ensure_inventory_staff(
         deny("إدارة مخزن وسائل الإيضاح متاحة لخادم المخزن فقط.")
 
 
+# ================================================================ lessons
+
+
+LESSON_WRITERS = (RoleEnum.GENERAL_ADMIN, RoleEnum.SUPER_ADMIN)
+
+
+def ensure_lesson_writer(user: User) -> None:
+    """مكتبة الفقرات (ثابتة/متحركة) لأمين المرحلة أو مالك المنصة فقط."""
+    if not (is_unrestricted(user) or has_role(user, RoleEnum.GENERAL_ADMIN)):
+        deny("إدارة مكتبة الفقرات متاحة لأمين المرحلة أو مالك المنصة.")
+
+
+def ensure_lesson_reader(user: User) -> None:
+    """قراءة مكتبة الفقرات لأمين المرحلة أو مالك المنصة أو أبونا."""
+    if is_unrestricted(user):
+        return
+    if has_role(user, RoleEnum.GENERAL_ADMIN, RoleEnum.ABONA):
+        return
+    deny("مكتبة الفقرات متاحة لأمين المرحلة أو أبونا.")
+
+
+def lesson_class(db: Session, user: User, class_id: int | None) -> SchoolClass:
+    """فصل داخل نطاق الكنيسة، وأي حاجة برّاه = 404."""
+    klass = db.get(SchoolClass, class_id) if class_id is not None else None
+    if klass is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="الفصل غير موجود."
+        )
+    if is_unrestricted(user):
+        selected = getattr(user, "selected_church_id", None)
+        if selected is not None and klass.church_id != int(selected):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="الفصل غير موجود."
+            )
+        return klass
+    if user.church_id is None or klass.church_id != user.church_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="الفصل غير موجود."
+        )
+    return klass
+
+
+def _is_class_amin(user: User, class_id: int) -> bool:
+    return any(
+        assignment.class_id == class_id
+        and assignment.is_active
+        and assignment.role is not None
+        and assignment.role.name == "ADMIN"
+        for assignment in (getattr(user, "active_assignments", None) or [])
+    )
+
+
+def ensure_class_planner(db: Session, user: User, class_id: int) -> None:
+    """تعديل خطة فصل: أمين الفصل لفصله، أمين المرحلة لفصوله، أو مالك المنصة."""
+    lesson_class(db, user, class_id)
+    if is_unrestricted(user):
+        return
+    if RoleEnum.GENERAL_ADMIN in effective_role_enums(user) and class_id in (
+        user.managed_class_ids or []
+    ):
+        return
+    if RoleEnum.ADMIN in effective_role_enums(user) and _is_class_amin(
+        user, class_id
+    ):
+        return
+    deny("تعديل خطة الفقرات متاح لأمين الفصل أو أمين المرحلة.")
+
+
+def can_see_class_plan(db: Session, user: User, class_id: int) -> None:
+    """قراءة خطة فصل: المخططون وأبونا الكنيسة."""
+    lesson_class(db, user, class_id)
+    if is_unrestricted(user):
+        return
+    if RoleEnum.ABONA in effective_role_enums(user):
+        return
+    if RoleEnum.GENERAL_ADMIN in effective_role_enums(user) and class_id in (
+        user.managed_class_ids or []
+    ):
+        return
+    if RoleEnum.ADMIN in effective_role_enums(user) and _is_class_amin(
+        user, class_id
+    ):
+        return
+    deny("خطة الفقرات متاحة لأمين الفصل أو المرحلة أو أبونا.")
+
+
 def ensure_inventory_reader(
     db: Session, user: User, church_id: int | None = None
 ) -> None:

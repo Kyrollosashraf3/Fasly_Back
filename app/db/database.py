@@ -302,10 +302,12 @@ def create_tables() -> None:
     from app.features.trip_attendance.models.trip_attendance import (
         TripAttendance,  # noqa: F401
     )
-    from app.features.visits.models.visit import (  # noqa: F401
-        Visit,
-        VisitRequest,
-        VisitTimeSheet,
+    from app.features.visits.models import Visit, VisitReq, VisitTimeSheet
+
+    from app.features.lessons.models.lesson import (  # noqa: F401
+        Lesson,
+        LessonAssign,
+        Mission,
     )
     from app.features.inventory.models.inventory import (  # noqa: F401
         InventoryCategory,
