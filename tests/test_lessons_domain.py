@@ -18,7 +18,7 @@ from app.features.attendance.models.attend import Attend  # noqa: F401
 from app.features.church.models.church import Church
 from app.features.follow_up.models.follow_up import FollowUp  # noqa: F401
 from app.features.group.models.group import Group  # noqa: F401
-from app.features.inventory.models.inventory import (  # noqa: F401
+from app.features.inventory.models import (  # noqa: F401
     InventoryCategory,
     InventoryIssue,
     InventoryIssueLine,
@@ -51,13 +51,8 @@ from app.features.visits.models import (  # noqa: F401
     VisitReq,
     VisitTimeSheet,
 )
-from app.features.lessons.models.lesson import (
-    Lesson,
-    LessonAssign,
-    LessonKind,
-    Mission,
-)
-from app.features.lessons.schemas.lesson import (
+from app.features.lessons.models import Lesson, LessonAssign, LessonKind, Mission
+from app.features.lessons.schemas import (
     AssignCreateItem,
     LessonCreate,
     LessonUpdate,

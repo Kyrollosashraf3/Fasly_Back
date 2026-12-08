@@ -60,6 +60,25 @@ _ROLE_SEED = (
 
 
 
+def _ensure_role_enum_values() -> None:
+    """Add role values the Python enum gained after the PG type was created.
+
+    ``create_all`` never changes an existing enum type, so upgrading the app
+    used to fail with ``invalid input value for enum role_enum`` on the first
+    account saved with a newly added role (e.g. inventory_assistant).
+    ``ALTER TYPE ... ADD VALUE`` runs outside a transaction, and
+    ``IF NOT EXISTS`` keeps the startup idempotent.
+    """
+    if engine.dialect.name != "postgresql":
+        return
+    values = ("assistant", "inventory_assistant")
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+        for value in values:
+            conn.execute(
+                text(f"ALTER TYPE role_enum ADD VALUE IF NOT EXISTS '{value}'")
+            )
+
+
 def _seed_roles() -> None:
     """Insert baseline roles and migrate the former duplicate assistant row."""
     with engine.begin() as conn:
@@ -304,12 +323,12 @@ def create_tables() -> None:
     )
     from app.features.visits.models import Visit, VisitReq, VisitTimeSheet
 
-    from app.features.lessons.models.lesson import (  # noqa: F401
+    from app.features.lessons.models import (  # noqa: F401
         Lesson,
         LessonAssign,
         Mission,
     )
-    from app.features.inventory.models.inventory import (  # noqa: F401
+    from app.features.inventory.models import (  # noqa: F401
         InventoryCategory,
         InventoryIssue,
         InventoryIssueLine,
@@ -324,6 +343,7 @@ def create_tables() -> None:
     )
 
     Base.metadata.create_all(bind=engine)
+    _ensure_role_enum_values()
     _normalise_sheet_flags()
     _ensure_trip_assign_church_id()
     _seed_roles()

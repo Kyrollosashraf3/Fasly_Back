@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from app.main import app as _app
 from app.features.inventory.services import InventoryService
-from app.features.inventory.schemas.inventory import InventoryItemCreate
+from app.features.inventory.schemas import InventoryItemCreate
 from app.models.enums import InvMovementType, InvRequestStatus, RoleEnum
 
 
@@ -127,7 +127,7 @@ class InventoryDomainTests(unittest.TestCase):
             id=10, church_id=2, role=RoleEnum.TEACHER
         )
         with patch(
-            "app.features.inventory.services.scope_church",
+            "app.features.inventory.services.base.scope_church",
             side_effect=lambda query, model, user: query,
         ):
             self.service.db = SimpleNamespace(query=lambda model: FakeQuery())
@@ -137,7 +137,7 @@ class InventoryDomainTests(unittest.TestCase):
         self.assertEqual(set(found), {1, 3})
 
     def test_return_cannot_record_zero_units(self):
-        from app.features.inventory.schemas.inventory import InventoryReturnLine
+        from app.features.inventory.schemas import InventoryReturnLine
 
         with self.assertRaises(ValidationError):
             InventoryReturnLine(issue_line_id=1)

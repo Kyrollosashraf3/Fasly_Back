@@ -9,7 +9,7 @@ os.environ.setdefault("DATABASE_URL", "sqlite://")
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from app.features.visits.schemas.visit import VisitCreate, VisitOut, VisitRequestCreate
+from app.features.visits.schemas import VisitCreate, VisitOut, VisitRequestCreate
 from app.features.visits.services import VisitService
 from app.core.data.common import is_assistant, my_father_assignment
 from app.models.enums import RoleEnum
@@ -91,12 +91,12 @@ class VisitDomainTests(unittest.TestCase):
             role=RoleEnum.SUPER_ADMIN,
         )
         with patch(
-            "app.features.visits.services.my_father_assignment",
+            "app.features.visits.services.base.my_father_assignment",
             return_value=SimpleNamespace(id=4),
         ):
             self.assertTrue(VisitService(None, father)._may_view_note(visit))
         with patch(
-            "app.features.visits.services.my_father_assignment",
+            "app.features.visits.services.base.my_father_assignment",
             return_value=None,
         ):
             self.assertFalse(VisitService(None, person)._may_view_note(visit))

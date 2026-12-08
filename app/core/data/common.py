@@ -1135,6 +1135,8 @@ def ensure_visit_staff(
             if is_unrestricted(user)
             else user.church_id
         )
+    if target_church is None and is_unrestricted(user):
+        target_church = default_church_id(db)
     if target_church is None:
         deny("اختار الكنيسة أولًا.", status.HTTP_403_FORBIDDEN)
     ensure_my_church(db, user, target_church)
@@ -1160,12 +1162,17 @@ def ensure_father(
     return assignment
 
 
-def _inventory_church_id(user: User, church_id: int | None = None) -> int | None:
+def _inventory_church_id(
+    db: Session, user: User, church_id: int | None = None
+) -> int | None:
     if church_id is not None:
         return int(church_id)
     if is_unrestricted(user):
         selected = getattr(user, "selected_church_id", None)
-        return int(selected) if selected is not None else None
+        # The platform owner is not tied to one church and the inventory
+        # screens have no church picker: fall back to the default tenant
+        # instead of blocking him with "اختار الكنيسة أولًا".
+        return int(selected) if selected is not None else default_church_id(db)
     return int(user.church_id) if user.church_id is not None else None
 
 
@@ -1173,7 +1180,7 @@ def is_inventory_staff(
     db: Session, user: User, church_id: int | None = None
 ) -> bool:
     """Whether this login has an active inventory assignment in the church."""
-    target_church = _inventory_church_id(user, church_id)
+    target_church = _inventory_church_id(db, user, church_id)
     if target_church is None:
         return False
     if is_unrestricted(user):
@@ -1199,7 +1206,7 @@ def ensure_inventory_staff(
     db: Session, user: User, church_id: int | None = None
 ) -> None:
     """Require inventory staff or super-admin access to the selected church."""
-    target_church = _inventory_church_id(user, church_id)
+    target_church = _inventory_church_id(db, user, church_id)
     if target_church is None:
         deny("اختار الكنيسة أولًا.")
     ensure_my_church(db, user, target_church)
@@ -1297,7 +1304,7 @@ def ensure_inventory_reader(
     db: Session, user: User, church_id: int | None = None
 ) -> None:
     """Allow every active church role except BOY to use the inventory catalog."""
-    target_church = _inventory_church_id(user, church_id)
+    target_church = _inventory_church_id(db, user, church_id)
     if target_church is None:
         deny("اختار الكنيسة أولًا.")
     ensure_my_church(db, user, target_church)
