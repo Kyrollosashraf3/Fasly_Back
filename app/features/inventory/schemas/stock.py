@@ -30,7 +30,7 @@ class InventoryAdjust(BaseModel):
     def trim_reason(cls, value: str) -> str:
         value = value.strip()
         if not value:
-            raise ValueError("سبب الجرد مطلوب.")
+            raise ValueError("سبب التعديل مطلوب.")
         return value
 
 class InventoryWriteOff(BaseModel):

@@ -175,6 +175,118 @@ class InventoryItemMixin:
         self._ensure_reader()
         return self._item_detail(self._item(item_id))
 
+    def item_history(self, item_id: int) -> dict:
+        """تاريخ الصنف كامل: حركاته، الطلبات عليه، وتسليماته واسترجاعاته."""
+        self._ensure_reader()
+        item = self._item(item_id, active_only=False)
+        detail = self._item_detail(item)
+        movements = (
+            self.db.query(InventoryMovement)
+            .options(
+                joinedload(InventoryMovement.item),
+                joinedload(InventoryMovement.person),
+                joinedload(InventoryMovement.creator).joinedload(User.person),
+            )
+            .filter(
+                InventoryMovement.church_id == self.church_id(),
+                InventoryMovement.item_id == item.id,
+            )
+            .order_by(InventoryMovement.created_at.desc(), InventoryMovement.id.desc())
+            .all()
+        )
+        request_rows = (
+            self.db.query(InventoryRequest, InventoryRequestLine)
+            .join(
+                InventoryRequestLine,
+                InventoryRequestLine.request_id == InventoryRequest.id,
+            )
+            .options(
+                joinedload(InventoryRequest.requester).joinedload(User.person),
+            )
+            .filter(
+                InventoryRequest.church_id == self.church_id(),
+                InventoryRequestLine.item_id == item.id,
+            )
+            .order_by(InventoryRequest.requested_at.desc(), InventoryRequest.id.desc())
+            .all()
+        )
+        issue_rows = (
+            self.db.query(InventoryIssue, InventoryIssueLine)
+            .join(
+                InventoryIssueLine,
+                InventoryIssueLine.issue_id == InventoryIssue.id,
+            )
+            .options(
+                joinedload(InventoryIssue.recipient),
+                joinedload(InventoryIssue.issuer).joinedload(User.person),
+            )
+            .filter(
+                InventoryIssue.church_id == self.church_id(),
+                InventoryIssueLine.item_id == item.id,
+            )
+            .order_by(InventoryIssue.issued_at.desc(), InventoryIssue.id.desc())
+            .all()
+        )
+        total_in = sum(
+            movement.qty for movement in movements if movement.qty > 0
+        )
+        total_out = -sum(
+            movement.qty for movement in movements if movement.qty < 0
+        )
+        return {
+            "item": detail,
+            "totals": {
+                "qty_on_hand": item.qty_on_hand,
+                "reserved": detail["reserved"],
+                "available": detail["available"],
+                "total_in": total_in,
+                "total_out": total_out,
+                "held": sum(
+                    max(line.qty - line.qty_returned - line.qty_lost, 0)
+                    for issue, line in issue_rows
+                    if issue.voided_at is None
+                ),
+            },
+            "movements": [self._movement_out(row) for row in movements],
+            "requests": [
+                {
+                    "request_id": request.id,
+                    "requested_by_name": (
+                        request.requester.display_name
+                        if request.requester is not None
+                        else None
+                    ),
+                    "status": request.status,
+                    "needed_date": request.needed_date,
+                    "requested_at": request.requested_at,
+                    "decided_at": request.decided_at,
+                    "qty_requested": line.qty_requested,
+                    "qty_approved": line.qty_approved,
+                    "qty_issued": line.qty_issued,
+                }
+                for request, line in request_rows
+            ],
+            "issues": [
+                {
+                    "issue_id": issue.id,
+                    "person_name": (
+                        issue.recipient.full_name if issue.recipient is not None else None
+                    ),
+                    "issued_at": issue.issued_at,
+                    "issued_by_name": (
+                        issue.issuer.display_name if issue.issuer is not None else None
+                    ),
+                    "expected_return_date": issue.expected_return_date,
+                    "qty": line.qty,
+                    "qty_returned": line.qty_returned,
+                    "qty_lost": line.qty_lost,
+                    "remaining": line.qty - line.qty_returned - line.qty_lost,
+                    "voided_at": issue.voided_at,
+                }
+                for issue, line in issue_rows
+            ],
+        }
+
     def update_item(self, item_id: int, data: InventoryItemUpdate) -> dict:
         self._ensure_staff()
         item = self._item(item_id)

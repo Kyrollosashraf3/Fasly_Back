@@ -75,15 +75,11 @@ class InventoryRequestMixin:
             query = query.filter(InventoryRequest.status == request_status)
         if not staff or mine is True:
             query = query.filter(InventoryRequest.requested_by == self.user_id)
+        # فلتر التاريخ على «محتاجه امتي» (needed_date) مش على تاريخ الطلب نفسه.
         if date_from is not None:
-            query = query.filter(
-                InventoryRequest.requested_at >= self._day_start(date_from)
-            )
+            query = query.filter(InventoryRequest.needed_date >= date_from)
         if date_to is not None:
-            query = query.filter(
-                InventoryRequest.requested_at
-                < self._day_start(date_to + timedelta(days=1))
-            )
+            query = query.filter(InventoryRequest.needed_date <= date_to)
         rows = query.order_by(
             InventoryRequest.requested_at.desc(), InventoryRequest.id.desc()
         ).all()
@@ -172,6 +168,7 @@ class InventoryRequestMixin:
             "طلب جديد من مخزن وسائل الإيضاح",
             f"لديك طلب جديد رقم {request.id}.",
             f"inventory-request-{request.id}",
+            link="#/inventory?tab=requests",
         )
         return self._request_out(request)
 

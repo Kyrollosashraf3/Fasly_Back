@@ -85,6 +85,7 @@ class InventoryBaseMixin:
         title: str,
         body: str,
         tag: str,
+        link: str = "#/inventory",
     ) -> None:
         if background is not None and user_ids:
             background.add_task(
@@ -94,6 +95,7 @@ class InventoryBaseMixin:
                 title,
                 body,
                 tag,
+                link,
             )
 
     def _inventory_staff_user_ids(self) -> list[int]:

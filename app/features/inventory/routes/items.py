@@ -73,6 +73,14 @@ def get_item(
 ):
     return InventoryService(db, current_user).get_item(item_id)
 
+@router.get("/items/{item_id}/history")
+def get_item_history(
+    item_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return InventoryService(db, current_user).item_history(item_id)
+
 @router.patch("/items/{item_id}", response_model=InventoryItemOut)
 def update_item(
     item_id: int,

@@ -69,6 +69,7 @@ def send_inventory_notification(
     title: str,
     body: str,
     tag: str,
+    link: str = "#/inventory",
 ) -> None:
     """Write bell messages and push asynchronously; notification errors are nonfatal."""
     db = SessionLocal()
@@ -87,7 +88,7 @@ def send_inventory_notification(
             kind="inventory",
             title=title,
             body=body,
-            link="#/inventory",
+            link=link,
             audience="all",
         )
         db.add(log)
@@ -101,7 +102,7 @@ def send_inventory_notification(
                     kind="inventory",
                     title=title,
                     body=body,
-                    link="#/inventory",
+                    link=link,
                 )
                 for user_id in recipients
             ]
@@ -115,9 +116,7 @@ def send_inventory_notification(
             )
             .all()
         )
-        sent, failed = deliver(
-            db, devices, title, body, link="#/inventory", tag=tag
-        )
+        sent, failed = deliver(db, devices, title, body, link=link, tag=tag)
         log.sent, log.failed = sent, failed
         db.commit()
     except Exception:

@@ -95,7 +95,7 @@ class InventoryStockMixin:
         delta = data.new_qty - item.qty_on_hand
         if delta == 0:
             raise HTTPException(
-                status_code=422, detail="الجرد مطابق للرصيد الحالي ولا يحتاج حركة."
+                status_code=422, detail="الرصيد الجديد مطابق للحالي ولا يحتاج حركة."
             )
         movement = self._apply_movement(
             item, InvMovementType.ADJUST, delta, note=data.reason.strip()

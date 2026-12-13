@@ -142,8 +142,15 @@ class VisitMixin:
         self.db.add(visit)
         self._commit_visit_conflict("create visit record")
         self.db.refresh(visit)
-        # «تاريخ الاعتراف الجاي» بيتحول لطلب حجز مقبول عند نفس أبونا.
-        self._auto_request_next(father, person, data.next_visit_date)
+        # «تاريخ الاعتراف الجاي» بيتحول لطلب حجز مقبول عند نفس أبونا،
+        # ولو أبونا حدد وقت/مدة بيتسجلوا زي ما هو طلب.
+        self._auto_request_next(
+            father,
+            person,
+            data.next_visit_date,
+            data.next_visit_time,
+            data.next_visit_minutes,
+        )
         visit = self._get_visit(visit.id)
         return self._visit_out(visit, include_note=True)
 
@@ -166,10 +173,16 @@ class VisitMixin:
         if "note" in data.model_fields_set:
             visit.note = data.note
         self._commit_visit_conflict(f"update visit id={visit_id}")
-        # تعديل التاريخ الجاي بيحجز الميعاد الجديد برضه.
-        if next_date is not None and next_date != visit.visit_date:
+        # تعديل التاريخ الجاي بيحجز الميعاد الجديد برضه (أو بيصحح وقته).
+        if next_date is not None:
             father = self._father(visit.father_assignment_id)
-            self._auto_request_next(father, visit.person, next_date)
+            self._auto_request_next(
+                father,
+                visit.person,
+                next_date,
+                data.next_visit_time,
+                data.next_visit_minutes,
+            )
         return self._visit_out(self._get_visit(visit_id), include_note=True)
 
     #: طول الميعاد اللي بيتعمل أوتوماتيك من «تاريخ الاعتراف الجاي».
@@ -180,7 +193,12 @@ class VisitMixin:
     AUTO_REQUEST_LAST = time(21, 0)
 
     def _auto_request_next(
-        self, father: UserAssignment, person: Person, next_date: date | None
+        self,
+        father: UserAssignment,
+        person: Person,
+        next_date: date | None,
+        next_time: time | None = None,
+        minutes: int | None = None,
     ) -> None:
         """يحوّل «تاريخ الاعتراف الجاي» لطلب حجز مقبول عند نفس أبونا.
 
@@ -191,6 +209,7 @@ class VisitMixin:
         """
         if next_date is None or next_date < datetime.now(CAIRO).date():
             return
+        minutes = minutes or self.AUTO_REQUEST_MINUTES
         already = (
             self.db.query(VisitRequest.id)
             .filter(
@@ -201,8 +220,14 @@ class VisitMixin:
             .first()
         )
         if already is not None:
+            # أبونا كتب وقت صريح: الطلب المقبول بيتظبط عليه (لو لسه ما اتسلّمش).
+            if next_time is not None and already.status == VisitReqStatus.APPROVED:
+                already.visit_time = next_time
+                already.minutes = minutes
+                self._commit_visit_conflict("auto visit request time from visit record")
             return
-        start = self._first_free_start(father, person, next_date)
+        # أبونا حدد الوقت بنفسه: بيتقبل زي ما هو من غير بحث عن ميعاد تاني.
+        start = next_time or self._first_free_start(father, person, next_date, minutes)
         if start is None:
             return
         self.db.add(
@@ -212,7 +237,7 @@ class VisitMixin:
                 requested_by=self.user_id,
                 visit_date=next_date,
                 visit_time=start,
-                minutes=self.AUTO_REQUEST_MINUTES,
+                minutes=minutes,
                 status=VisitReqStatus.APPROVED,
                 responded_at=datetime.now(CAIRO),
                 responded_by=self.user_id,
@@ -221,7 +246,11 @@ class VisitMixin:
         self._commit_visit_conflict("auto visit request from next date")
 
     def _first_free_start(
-        self, father: UserAssignment, person: Person, day: date
+        self,
+        father: UserAssignment,
+        person: Person,
+        day: date,
+        minutes: int | None = None,
     ) -> time | None:
         """أول ميعاد فاضي في يوم معيّن: داخل نوافذ أبونا لو موجودة، وإلا افتراضي."""
         starts: list[time] = []
@@ -234,7 +263,8 @@ class VisitMixin:
             .order_by(VisitTimeSheet.time_from)
             .all()
         )
-        step = timedelta(minutes=self.AUTO_REQUEST_MINUTES)
+        length = minutes or self.AUTO_REQUEST_MINUTES
+        step = timedelta(minutes=length)
         for slot in slots:
             cursor = datetime.combine(day, slot.time_from)
             limit = datetime.combine(day, slot.time_to)
@@ -260,7 +290,7 @@ class VisitMixin:
             .all()
         )
         for start in starts:
-            end = self._time_end(start, self.AUTO_REQUEST_MINUTES)
+            end = self._time_end(start, length)
             if all(
                 not self._overlaps(
                     start,

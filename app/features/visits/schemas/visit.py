@@ -13,7 +13,16 @@ class VisitCreate(BaseModel):
     visit_date: Date
     note: str | None = None
     next_visit_date: Date | None = None
+    #: الكاهن يقدر يحدد وقت ومدة الاعتراف الجاي — الطلب بيتقبل تلقائيًا.
+    next_visit_time: time | None = None
+    next_visit_minutes: int | None = Field(None, ge=5, le=180)
     request_id: int | None = None
+
+    @model_validator(mode="after")
+    def _next_time_needs_date(self):
+        if self.next_visit_time is not None and self.next_visit_date is None:
+            raise ValueError("حدد تاريخ الاعتراف الجاي قبل وقته.")
+        return self
 
     @model_validator(mode="after")
     def _one_person(self):
@@ -31,6 +40,8 @@ class VisitUpdate(BaseModel):
     visit_date: Date | None = None
     note: str | None = None
     next_visit_date: Date | None = None
+    next_visit_time: time | None = None
+    next_visit_minutes: int | None = Field(None, ge=5, le=180)
 
 class VisitOut(BaseModel):
     id: int
