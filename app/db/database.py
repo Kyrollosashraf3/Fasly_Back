@@ -355,6 +355,123 @@ def _ensure_inventory_columns() -> None:
     logger.info("inventory columns ready (locations + free-text request lines)")
 
 
+def _has_column(conn, table: str, column: str) -> bool:
+    """Does ``table`` already have ``column``? (PostgreSQL only.)"""
+    return (
+        conn.execute(
+            text(
+                "SELECT 1 FROM information_schema.columns "
+                "WHERE table_schema = current_schema() "
+                "AND table_name = :t AND column_name = :c"
+            ),
+            {"t": table, "c": column},
+        ).first()
+        is not None
+    )
+
+
+def _ensure_task_schema() -> None:
+    """Give older ``tasks`` / ``task_values`` tables the columns the models expect.
+
+    The first release of المسابقات created ``task_values`` with a ``boy_id``
+    column and no ``church_id``; the current model reads ``church_id`` and
+    ``boy_assignment_id``. ``create_all`` adds missing *tables* only, so such a
+    database answers every ``/task-values`` read with
+    ``UndefinedColumn: task_values.church_id`` - a bare 500 that the browser
+    shows as a CORS failure, which breaks تسجيل التسميع and المستحقات.
+
+    Add the missing columns, backfill them from the data already there, and
+    keep the legacy ``boy_id`` untouched. Idempotent: a no-op after the first
+    boot.
+    """
+    if engine.dialect.name != "postgresql":
+        return
+    with engine.begin() as conn:
+        # --- tasks: the tenant column the scoped reads filter on.
+        conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS church_id INTEGER"))
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_tasks_church_id ON tasks (church_id)"
+            )
+        )
+        conn.execute(
+            text(
+                "UPDATE tasks AS t SET church_id = c.church_id "
+                "FROM school_classes AS c "
+                "WHERE t.class_id = c.id AND t.church_id IS NULL"
+            )
+        )
+
+        # --- task_values: the unit the whole feature is keyed by.
+        conn.execute(
+            text("ALTER TABLE task_values ADD COLUMN IF NOT EXISTS church_id INTEGER")
+        )
+        conn.execute(
+            text(
+                "ALTER TABLE task_values ADD COLUMN IF NOT EXISTS boy_assignment_id INTEGER"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_task_values_church_id "
+                "ON task_values (church_id)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_task_values_boy_assignment_id "
+                "ON task_values (boy_assignment_id)"
+            )
+        )
+        conn.execute(
+            text(
+                "UPDATE task_values AS v SET church_id = c.church_id "
+                "FROM school_classes AS c "
+                "WHERE v.class_id = c.id AND v.church_id IS NULL"
+            )
+        )
+
+        # A recitation saved by the old screen points at a boy, not at a boy
+        # assignment. Resolve it through the person (same id unless the legacy
+        # ``boys`` table kept its own ``person_id``), same class first.
+        if _has_column(conn, "task_values", "boy_id"):
+            if _has_column(conn, "boys", "person_id"):
+                conn.execute(
+                    text(
+                                                "UPDATE task_values AS v SET boy_assignment_id = a.id "
+                        "FROM boys AS b, user_assigns AS a, roles AS r "
+                        "WHERE a.person_id = b.person_id "
+                        "AND r.id = a.role_id AND r.name = 'BOY' "
+                        "AND v.boy_id = b.id "
+                        "AND v.boy_assignment_id IS NULL "
+                        "AND (a.class_id = v.class_id OR a.class_id IS NULL)"
+                    )
+                )
+            conn.execute(
+                text(
+                    "UPDATE task_values AS v SET boy_assignment_id = a.id "
+                    "FROM user_assigns AS a, roles AS r "
+                    "WHERE r.id = a.role_id AND r.name = 'BOY' "
+                    "AND v.boy_id = a.person_id "
+                    "AND v.boy_assignment_id IS NULL "
+                    "AND (a.class_id = v.class_id OR a.class_id IS NULL)"
+                )
+            )
+
+        orphan_values = conn.execute(
+            text(
+                "SELECT count(*) FROM task_values "
+                "WHERE boy_assignment_id IS NULL OR church_id IS NULL"
+            )
+        ).scalar_one()
+        if orphan_values:
+            logger.warning(
+                "task_values: %d row(s) still missing a boy assignment or church",
+                orphan_values,
+            )
+    logger.info("tasks / task_values columns ready")
+
+
 def create_tables() -> None:
     """Ensure all ORM tables exist on fresh DBs and baseline roles/church are seeded.
 
@@ -412,6 +529,7 @@ def create_tables() -> None:
     _normalise_sheet_flags()
     _ensure_trip_assign_church_id()
     _ensure_inventory_columns()
+    _ensure_task_schema()
     _seed_roles()
     _ensure_default_church()
 
