@@ -78,6 +78,16 @@ class PersonService(BaseService):
         return rows
 
     def get_by_id(self, person_id: int) -> Person:
+        # Self-read always wins over the active church/class filter: a login
+        # must be able to open its own record from the profile screen.
+        if person_id == self.user.person_id:
+            person = self.db.get(Person, person_id)
+            if person is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Person {person_id} not found.",
+                )
+            return person
         person = self.query().filter(Person.id == person_id).first()
         if person is None:
             raise HTTPException(

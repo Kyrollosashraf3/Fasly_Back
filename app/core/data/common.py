@@ -301,10 +301,12 @@ def ensure_my_class(db: Session, user: User, class_id: int | None) -> None:
 
 def ensure_person_access(db: Session, user: User, person: Person) -> None:
     """403 unless ``user`` may read ``person``."""
+    # A login may always read itself, even while the header is filtered to a
+    # different church or the person's class sits outside the caller's scope.
+    if person.id == user.person_id:
+        return
     ensure_my_church(db, user, person.church_id)
     if is_unrestricted(user):
-        return
-    if person.id == user.person_id:
         return
     if is_only_boy(user):
         deny("You can only view your own record.")
