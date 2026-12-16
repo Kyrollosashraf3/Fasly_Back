@@ -76,33 +76,13 @@ class UserAssignmentService(BaseService):
         assignment = self.get_by_id(assignment_id)
         fields = data.model_dump(exclude_unset=True)
         class_id = fields.get("class_id", assignment.class_id)
-
-        if is_manager(self.user):
-            ensure_assignment_scope(self.user, class_id)
-        else:
-            # A servant may edit a boy's assignment (class / active flag) but may
-            # not hand out roles or touch non-boy assignments.
-            ensure_staff(self.user)
-            current_role = self.db.get(Role, assignment.role_id)
-            if current_role is None or current_role.name != "BOY":
-                deny("Only a manager can edit this assignment.")
-            target_role_id = fields.get("role_id", assignment.role_id)
-            target_role = self.db.get(Role, target_role_id)
-            if target_role is None or target_role.name != "BOY":
-                deny("Only a manager can change this role.")
-            if fields.get("person_id", assignment.person_id) != assignment.person_id:
-                deny("Only a manager can move an assignment to another person.")
-            ensure_my_church(self.db, self.user, assignment.church_id)
-            if class_id is not None:
-                klass = self.db.get(SchoolClass, class_id)
-                ensure_my_church(self.db, self.user, klass.church_id if klass else None)
+        ensure_assignment_scope(self.user, class_id)
 
         person, role, klass = self._resolve(
             fields.get("person_id", assignment.person_id),
             fields.get("role_id", assignment.role_id),
             class_id,
             requested_church_id=None,
-            any_class_in_church=not is_manager(self.user),
         )
         if person.church_id != assignment.church_id:
             raise HTTPException(
