@@ -9,6 +9,8 @@ WEEKDAY_DEFAULT = 5  # الجمعة
 SORT_ORDER_CONSTANT = 0
 SORT_ORDER_OTHER = 100
 
+from app.features.image.schemas.image import ImageOut
+
 from .mission import MissionOut
 
 class ReorderIn(BaseModel):
@@ -34,6 +36,7 @@ class PlanItemOut(BaseModel):
     missions: list[MissionOut] = Field(default_factory=list)
     needs_servants: bool = False
     created_by_name: str | None = None
+    files: list[ImageOut] = Field(default_factory=list)
 
 class OverviewItemOut(BaseModel):
     class_id: int

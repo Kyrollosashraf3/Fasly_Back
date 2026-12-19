@@ -19,6 +19,37 @@ class Settings(BaseSettings):
     HOST: str = "0.0.0.0"
     PORT: int = 9001
 
+    # Uploads (images for persons, PDF files for lesson assignments)
+    FILE_ALLOWED_TYPES: list[str] = [
+        "image/jpeg",
+        "image/jpg",
+        "image/png",
+        "image/webp",
+        "image/heic",
+        "image/heif",
+        "image/gif",
+        "image/bmp",
+        "application/pdf",
+        "text/plain",
+        "application/msword",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.ms-powerpoint",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/vnd.ms-excel",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/zip",
+    ]
+    FILE_ALLOWED_SIZE: int = 30  # megabytes
+
+    # Object storage backend (Cloudflare R2 is S3-compatible)
+    STORAGE_BACKEND: str = "r2"
+    R2_ACCOUNT_ID: str = ""
+    R2_ACCESS_KEY_ID: str = ""
+    R2_SECRET_ACCESS_KEY: str = ""
+    R2_BUCKET_NAME: str = ""
+    R2_PUBLIC_BASE_URL: str = ""
+    R2_REGION: str = "auto"
+
     # PostgreSQL
     DATABASE_URL: str
 

@@ -45,6 +45,9 @@ TENANT_TABLES = (
     "notification_logs",
     "notification_inbox",
     "push_devices",
+    "images",
+    "reference_folders",
+    "reference_folder_classes",
 )
 
 _ROLE_SEED = (
@@ -472,6 +475,38 @@ def _ensure_task_schema() -> None:
     logger.info("tasks / task_values columns ready")
 
 
+def _ensure_image_folder_target() -> None:
+    """Let ``images`` point at a «مراجع» folder too (older DBs only had two
+    targets). Idempotent: a no-op after the first boot."""
+    if engine.dialect.name != "postgresql":
+        return
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "ALTER TABLE images ADD COLUMN IF NOT EXISTS reference_folder_id "
+                "INTEGER REFERENCES reference_folders(id) ON DELETE CASCADE"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_images_reference_folder_id "
+                "ON images (reference_folder_id)"
+            )
+        )
+        conn.execute(
+            text("ALTER TABLE images DROP CONSTRAINT IF EXISTS ck_images_one_target")
+        )
+        conn.execute(
+            text(
+                "ALTER TABLE images ADD CONSTRAINT ck_images_one_target CHECK ("
+                "(CASE WHEN person_id IS NOT NULL THEN 1 ELSE 0 END"
+                " + CASE WHEN lesson_assign_id IS NOT NULL THEN 1 ELSE 0 END"
+                " + CASE WHEN reference_folder_id IS NOT NULL THEN 1 ELSE 0 END) = 1)"
+            )
+        )
+    logger.info("images reference_folder_id ready")
+
+
 def create_tables() -> None:
     """Ensure all ORM tables exist on fresh DBs and baseline roles/church are seeded.
 
@@ -502,6 +537,11 @@ def create_tables() -> None:
     from app.features.trip_attendance.models.trip_attendance import (
         TripAttendance,  # noqa: F401
     )
+    from app.features.image.models.image import Image  # noqa: F401
+    from app.features.reference.models.reference import (  # noqa: F401
+        ReferenceFolder,
+        ReferenceFolderClass,
+    )
     from app.features.visits.models import Visit, VisitReq, VisitTimeSheet
 
     from app.features.lessons.models import (  # noqa: F401
@@ -530,6 +570,7 @@ def create_tables() -> None:
     _ensure_trip_assign_church_id()
     _ensure_inventory_columns()
     _ensure_task_schema()
+    _ensure_image_folder_target()
     _seed_roles()
     _ensure_default_church()
 

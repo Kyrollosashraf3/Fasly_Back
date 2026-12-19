@@ -34,6 +34,9 @@ _MODEL_MODULES = {
     "InventoryRequestLine": "app.features.inventory.models.request",
     "InventoryIssue": "app.features.inventory.models.issue",
     "InventoryIssueLine": "app.features.inventory.models.issue",
+    "Image": "app.features.image.models.image",
+    "ReferenceFolder": "app.features.reference.models.reference",
+    "ReferenceFolderClass": "app.features.reference.models.reference",
 }
 
 

@@ -24,6 +24,8 @@ from app.features.user_assignment.routes import router as user_assignments_route
 from app.features.visits.routes import router as visits_router
 from app.features.inventory.routes import router as inventory_router
 from app.features.lessons.routes import router as lessons_router
+from app.features.image.routes import router as images_router
+from app.features.reference.routes import router as references_router
 
 __all__ = [
     "base_router",
@@ -50,4 +52,6 @@ __all__ = [
     "visits_router",
     "inventory_router",
     "lessons_router",
+    "images_router",
+    "references_router",
 ]

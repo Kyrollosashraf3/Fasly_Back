@@ -34,6 +34,7 @@ from app.features.lessons.models.lesson_assign import LessonAssign
 from app.features.lessons.models.mission import Mission
 from app.features.lessons.schemas.assignment import AssignCreateItem, AssignUpdate
 from app.features.lessons.schemas.lesson import LessonCreate, LessonUpdate
+from app.features.image.models.image import Image
 from app.features.notification.models.notification_inbox import NotificationInbox
 from app.features.notification.models.notification_log import NotificationLog
 from app.features.notification.models.push_device import PushDevice
@@ -84,9 +85,15 @@ class LessonPlanMixin:
             )
             .all()
         )
-        return [self._plan_item(row) for row in assignments]
+        files_by_assign = self._files_by_assign([row.id for row in assignments])
+        return [
+            self._plan_item(row, files_by_assign.get(row.id, []))
+            for row in assignments
+        ]
 
-    def _plan_item(self, assignment: LessonAssign) -> dict[str, Any]:
+    def _plan_item(
+        self, assignment: LessonAssign, files: list[Image] | None = None
+    ) -> dict[str, Any]:
         lesson = assignment.lesson
         missions = self._missions_out(assignment)
         return {
@@ -107,6 +114,7 @@ class LessonPlanMixin:
             "created_by_name": (
                 assignment.creator.display_name if assignment.creator else None
             ),
+            "files": list(files or []),
         }
 
     def reorder(

@@ -167,6 +167,9 @@ class LessonMissionsMixin:
             )
             .all()
         )
+        files_by_assign = self._files_by_assign(
+            [mission.assign_.id for mission in rows]
+        )
         seen: set[int] = set()
         items: list[dict[str, Any]] = []
         for mission in rows:
@@ -195,6 +198,7 @@ class LessonMissionsMixin:
                     "address": assignment.lesson.address,
                     "minutes": assignment.minutes,
                     "co_servants": co_servants,
+                    "files": files_by_assign.get(assignment.id, []),
                 }
             )
         return items

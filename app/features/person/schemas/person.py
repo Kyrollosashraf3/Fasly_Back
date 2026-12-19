@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -106,6 +107,9 @@ class PersonResponse(ORMResponse):
     note: str | None = None
     issue_flag: bool | None = None
     last_visit_date: date | None = None
+    latest_image_id: UUID | None = None
+    latest_image_url: str | None = None
+    latest_image_note: str | None = None
     created_at: datetime
     updated_at: datetime | None = None
 
@@ -120,3 +124,6 @@ class PersonDirectoryEntry(BaseModel):
     gender: GenderEnum | None = None
     roles: list[str] = []
     class_ids: list[int] = []
+    latest_image_id: UUID | None = None
+    latest_image_url: str | None = None
+    latest_image_note: str | None = None

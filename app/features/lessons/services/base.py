@@ -34,6 +34,7 @@ from app.features.lessons.models.lesson_assign import LessonAssign
 from app.features.lessons.models.mission import Mission
 from app.features.lessons.schemas.assignment import AssignCreateItem, AssignUpdate
 from app.features.lessons.schemas.lesson import LessonCreate, LessonUpdate
+from app.features.image.models.image import Image
 from app.features.notification.models.notification_inbox import NotificationInbox
 from app.features.notification.models.notification_log import NotificationLog
 from app.features.notification.models.push_device import PushDevice
@@ -142,6 +143,23 @@ class LessonBaseMixin:
             "updated_at": lesson.updated_at,
             "assignments": [self._assign_out(row) for row in assignments],
         }
+
+    def _files_by_assign(self, assign_ids) -> dict[int, list[Image]]:
+        """Attached PDFs/files per assignment in one query."""
+        ids = sorted({int(item) for item in assign_ids if item is not None})
+        if not ids:
+            return {}
+        rows = (
+            self.db.query(Image)
+            .options(joinedload(Image.uploader))
+            .filter(Image.lesson_assign_id.in_(ids))
+            .order_by(Image.created_at, Image.id)
+            .all()
+        )
+        grouped: dict[int, list[Image]] = {}
+        for row in rows:
+            grouped.setdefault(row.lesson_assign_id, []).append(row)
+        return grouped
 
     def _notify(
         self,

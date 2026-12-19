@@ -19,6 +19,9 @@ python-multipart
 # EDA / excel import-export
 openpyxl
 
+# object storage (Cloudflare R2 / S3-compatible)
+boto3
+
 # web push (notifications to the servants' phones)
 pywebpush
 

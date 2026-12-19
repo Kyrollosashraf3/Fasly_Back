@@ -21,6 +21,7 @@ from app.core.data.common import (
     ensure_unique,
     scope_persons,
 )
+from app.features.image.services import latest_person_images
 from app.features.person.models.person import Person
 from app.features.person.schemas.person import PersonCreate, PersonUpdate
 from app.features.user_assignment.models.user_assignment import UserAssignment
@@ -37,7 +38,18 @@ class PersonService(BaseService):
         return scope_persons(self.db, self.db.query(Person), self.user)
 
     def get_all(self) -> list[Person]:
-        return self.query().order_by(Person.full_name).all()
+        people = self.query().order_by(Person.full_name).all()
+        self._attach_latest_images(people)
+        return people
+
+    def _attach_latest_images(self, people: list[Person]) -> None:
+        """Expose each person's newest photo so lists can show it by the name."""
+        latest = latest_person_images(self.db, [person.id for person in people])
+        for person in people:
+            image = latest.get(person.id)
+            person.latest_image_id = image.id if image else None
+            person.latest_image_url = image.image_url if image else None
+            person.latest_image_note = image.note if image else None
 
     def directory(self) -> list[dict]:
         """Every person in scope with the active roles/classes they hold.
@@ -53,9 +65,11 @@ class PersonService(BaseService):
             .order_by(Person.full_name)
             .all()
         )
+        latest = latest_person_images(self.db, [person.id for person in people])
         rows: list[dict] = []
         for person in people:
             active = [a for a in person.assignments if a.is_active]
+            image = latest.get(person.id)
             rows.append(
                 {
                     "id": person.id,
@@ -73,6 +87,9 @@ class PersonService(BaseService):
                     "class_ids": sorted(
                         {a.class_id for a in active if a.class_id is not None}
                     ),
+                    "latest_image_id": image.id if image else None,
+                    "latest_image_url": image.image_url if image else None,
+                    "latest_image_note": image.note if image else None,
                 }
             )
         return rows
@@ -87,6 +104,7 @@ class PersonService(BaseService):
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail=f"Person {person_id} not found.",
                 )
+            self._attach_latest_images([person])
             return person
         person = self.query().filter(Person.id == person_id).first()
         if person is None:
@@ -94,6 +112,7 @@ class PersonService(BaseService):
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Person {person_id} not found.",
             )
+        self._attach_latest_images([person])
         return person
 
     def create(self, data: PersonCreate) -> Person:

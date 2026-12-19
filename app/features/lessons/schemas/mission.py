@@ -3,6 +3,7 @@
 from __future__ import annotations
 from datetime import date as DateType, datetime
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from app.features.image.schemas.image import ImageOut
 from app.features.lessons.models.lesson import LessonKind
 
 WEEKDAY_DEFAULT = 5  # الجمعة
@@ -47,3 +48,4 @@ class MyMissionOut(BaseModel):
     address: str
     minutes: int | None = None
     co_servants: list[str] = Field(default_factory=list)
+    files: list[ImageOut] = Field(default_factory=list)
