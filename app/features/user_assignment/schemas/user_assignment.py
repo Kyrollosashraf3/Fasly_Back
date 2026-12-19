@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 
 from pydantic import BaseModel, field_validator
 
@@ -10,6 +10,7 @@ class UserAssignmentCreate(BaseModel):
     role_id: int
     class_id: int | None = None
     church_id: int | None = None
+    service_year_id: int | None = None
     is_active: bool | None = None
 
 
@@ -18,6 +19,7 @@ class UserAssignmentUpdate(BaseModel):
     role_id: int | None = None
     class_id: int | None = None
     is_active: bool | None = None
+    end_reason: str | None = None
 
     @field_validator("person_id", "role_id", mode="before")
     @classmethod
@@ -33,5 +35,8 @@ class UserAssignmentResponse(ORMResponse):
     person_id: int
     role_id: int
     class_id: int | None = None
+    service_year_id: int | None = None
+    ended_at: date | None = None
+    end_reason: str | None = None
     is_active: bool | None = None
     created_at: datetime

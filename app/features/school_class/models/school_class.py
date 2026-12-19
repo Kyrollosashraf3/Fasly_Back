@@ -1,4 +1,13 @@
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, UniqueConstraint, func
+from sqlalchemy import (
+    Boolean,
+    Column,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.orm import relationship
 
 from app.db.database import Base
@@ -23,6 +32,13 @@ class SchoolClass(Base):
     )
     name = Column(String(100), nullable=False, index=True)
     academic_year = Column(String(20), nullable=False, index=True)
+    sort_order = Column(Integer, nullable=True, index=True)
+    next_class_id = Column(
+        Integer,
+        ForeignKey("school_classes.id", ondelete="SET NULL", name="fk_classes_next_class"),
+        nullable=True,
+    )
+    is_terminal = Column(Boolean, nullable=False, default=False, server_default="false")
     created_at = Column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

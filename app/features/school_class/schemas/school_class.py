@@ -4,7 +4,8 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.schemas.base import ORMResponse
 
-# The programme runs on a fixed catalogue of class names - no free typing.
+#: Default class names (a fresh installation starts with these). Classes are
+#: free text now: every church may name its own classes however it wants.
 CLASS_NAMES: tuple[str, ...] = (
     "أولي ابتدائي",
     "تانية ابتدائي",
@@ -21,25 +22,26 @@ CLASS_NAMES: tuple[str, ...] = (
     "شباب",
 )
 
+
 def normalise_class_name(value: object) -> object:
-    """Collapse whitespace, reject anything outside the catalogue."""
+    """Collapse whitespace; the name is free text, only non-empty."""
     if not isinstance(value, str):
         return value
     cleaned = " ".join(value.split())
-    if cleaned not in CLASS_NAMES:
-        raise ValueError(
-            "name must be one of: " + " | ".join(CLASS_NAMES)
-        )
+    if not cleaned:
+        raise ValueError("class name cannot be empty")
+    if len(cleaned) > 100:
+        raise ValueError("class name is too long")
     return cleaned
 
 
 class SchoolClassCreate(BaseModel):
-    """One class group for one academic year (e.g. "أولي ابتدائي", 2026/2027)."""
+    """One class group for one academic year (e.g. \"أولي ابتدائي\", 2026/2027)."""
 
     name: str = Field(
         ...,
         max_length=100,
-        description="One of the fixed class names: " + " | ".join(CLASS_NAMES),
+        description="Class name, free text for the church (e.g. أولي ابتدائي)",
         examples=[CLASS_NAMES[0]],
     )
     academic_year: str = Field(
@@ -50,6 +52,12 @@ class SchoolClassCreate(BaseModel):
         description="Tenant that owns the class. Tenant users are pinned to their "
         "own church; only the platform owner may pick another one.",
     )
+    sort_order: int | None = Field(None, description="ترتيب الفصل في مسار الكنيسة")
+    next_class_id: int | None = Field(
+        None,
+        description="الفصل التالي في الترقية السنوية (نفسه أو فارغ = يفضل مكانه)",
+    )
+    is_terminal: bool = Field(False, description="آخر محطة (شباب/خريج)")
 
     @field_validator("name", mode="before")
     @classmethod
@@ -62,10 +70,15 @@ class SchoolClassUpdate(BaseModel):
 
     name: str | None = Field(None, max_length=100)
     academic_year: str | None = Field(None, min_length=4, max_length=20)
+    sort_order: int | None = None
+    next_class_id: int | None = None
+    is_terminal: bool | None = None
 
     @field_validator("name", mode="before")
     @classmethod
     def _check_name(cls, value: object) -> object:
+        if value is None:
+            return value
         return normalise_class_name(value)
 
 
@@ -74,4 +87,7 @@ class SchoolClassResponse(ORMResponse):
     church_id: int | None = None
     name: str
     academic_year: str
+    sort_order: int | None = None
+    next_class_id: int | None = None
+    is_terminal: bool = False
     created_at: datetime

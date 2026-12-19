@@ -1,11 +1,13 @@
 from sqlalchemy import (
     Boolean,
     Column,
+    Date,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
     Integer,
+    String,
     UniqueConstraint,
     func,
     text,
@@ -13,6 +15,9 @@ from sqlalchemy import (
 from sqlalchemy.orm import relationship
 
 from app.db.database import Base
+
+# Register the ServiceYear mapper before UserAssignment resolves its relationship.
+from app.features.promotion.models import ServiceYear  # noqa: F401
 
 TABLE = "user_assigns"
 
@@ -39,13 +44,17 @@ class UserAssignment(Base):
         Index("ix_assigns_class", "class_id"),
         Index("ix_assigns_church", "church_id"),
         Index("ix_assigns_role", "role_id"),
+        # History keeps old inactive rows; only the active rows are unique.
         Index(
-            "uq_user_assigns_person_role_class",
+            "uq_user_assigns_active_person_role_class_year",
             "person_id",
             "role_id",
             "church_id",
             text("COALESCE(class_id, 0)"),
+            text("COALESCE(service_year_id, 0)"),
             unique=True,
+            postgresql_where=text("is_active"),
+            sqlite_where=text("is_active"),
         ),
     )
 
@@ -62,12 +71,21 @@ class UserAssignment(Base):
         nullable=False,
     )
     class_id = Column(Integer, nullable=True)
+    service_year_id = Column(
+        Integer,
+        ForeignKey("service_years.id", ondelete="SET NULL", name="fk_assigns_service_year"),
+        nullable=True,
+        index=True,
+    )
+    ended_at = Column(Date, nullable=True)
+    end_reason = Column(String(32), nullable=True)
     is_active = Column(Boolean, nullable=False, default=True)
     created_at = Column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
     church = relationship("Church", viewonly=True)
+    service_year = relationship("ServiceYear", viewonly=True)
     person = relationship(
         "Person",
         back_populates="assignments",

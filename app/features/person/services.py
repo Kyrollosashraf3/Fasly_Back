@@ -118,6 +118,7 @@ class PersonService(BaseService):
     def create(self, data: PersonCreate) -> Person:
         ensure_person_writer(self.user)
         ensure_unique(self.db, Person, "phone", data.phone, label="Person")
+        ensure_unique(self.db, Person, "national_id", data.national_id, label="Person")
         person = Person(
             church_id=self.church_for(data.church_id),
             full_name=data.full_name,
@@ -147,6 +148,11 @@ class PersonService(BaseService):
         if "phone" in fields and fields["phone"] != person.phone:
             ensure_unique(
                 self.db, Person, "phone", fields["phone"],
+                exclude_id=person_id, label="Person",
+            )
+        if "national_id" in fields and fields["national_id"] != person.national_id:
+            ensure_unique(
+                self.db, Person, "national_id", fields["national_id"],
                 exclude_id=person_id, label="Person",
             )
         apply_update(person, data, skip=("church_id",))

@@ -8,11 +8,13 @@ from sqlalchemy import (
     Enum,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import relationship
@@ -30,6 +32,13 @@ class Person(Base):
     __table_args__ = (
         UniqueConstraint("phone", name="uq_persons_phone"),
         UniqueConstraint("id", "church_id", name="uq_persons_id_church"),
+        Index(
+            "uq_persons_national_id",
+            "national_id",
+            unique=True,
+            postgresql_where=text("national_id IS NOT NULL AND national_id <> ''"),
+            sqlite_where=text("national_id IS NOT NULL AND national_id <> ''"),
+        ),
     )
 
     id = Column(Integer, primary_key=True, index=True)

@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.core.auth.deps import get_current_user
 from app.db.database import get_db
+from app.features.person.history import PersonHistoryService
 from app.features.person.import_service import PersonImportService
 from app.features.sheet.routes import xlsx_response
 from app.features.person.schemas.person import (
@@ -87,6 +88,20 @@ def person_import(
         default_class_id=default_class_id,
         decisions=parsed,
     )
+
+
+@router.get("/{person_id}/history")
+def get_person_history(
+    person_id: int,
+    include: str | None = Query(
+        default=None,
+        description="Comma list: attendance,follow_ups,checks,tasks",
+    ),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Every assignment of the person (active and closed) with its records."""
+    return PersonHistoryService(db, current_user).get(person_id, include)
 
 
 @router.get("/{person_id}", response_model=PersonResponse)

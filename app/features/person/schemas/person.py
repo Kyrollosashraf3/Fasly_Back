@@ -39,6 +39,14 @@ class PersonCreate(BaseModel):
     def _normalise_phone(cls, value: object) -> object:
         return normalise_phone(value)
 
+    @field_validator("national_id", mode="before")
+    @classmethod
+    def _trim_national_id(cls, value: object) -> object:
+        if isinstance(value, str):
+            value = value.strip()
+            return value or None
+        return value
+
     @field_validator("skills", mode="before")
     @classmethod
     def _coerce_skills(cls, value: object) -> object:
@@ -76,6 +84,14 @@ class PersonUpdate(BaseModel):
     @classmethod
     def _normalise_phone(cls, value: object) -> object:
         return normalise_phone(value)
+
+    @field_validator("national_id", mode="before")
+    @classmethod
+    def _trim_national_id(cls, value: object) -> object:
+        if isinstance(value, str):
+            value = value.strip()
+            return value or None
+        return value
 
     @field_validator("skills", mode="before")
     @classmethod

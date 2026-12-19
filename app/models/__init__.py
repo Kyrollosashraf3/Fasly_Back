@@ -37,6 +37,9 @@ _MODEL_MODULES = {
     "Image": "app.features.image.models.image",
     "ReferenceFolder": "app.features.reference.models.reference",
     "ReferenceFolderClass": "app.features.reference.models.reference",
+    "ServiceYear": "app.features.promotion.models",
+    "PromotionBatch": "app.features.promotion.models",
+    "GeneralAdminClass": "app.features.school_class.models.general_admin_class",
 }
 
 

@@ -33,7 +33,11 @@ class ClassService(BaseService):
     def list(self) -> list[SchoolClass]:
         return (
             self.query()
-            .order_by(SchoolClass.academic_year.desc(), SchoolClass.id)
+            .order_by(
+                SchoolClass.academic_year.desc(),
+                SchoolClass.sort_order.asc().nulls_last(),
+                SchoolClass.id,
+            )
             .all()
         )
 
@@ -49,10 +53,28 @@ class ClassService(BaseService):
     def create(self, data: SchoolClassCreate) -> SchoolClass:
         ensure_roles(self.user, *CLASS_KEEPERS)
         church_id = self.church_for(getattr(data, "church_id", None))
+        self._validate_next_class(
+            church_id, data.next_class_id
+        )
+        sort_order = data.sort_order
+        if sort_order is None:
+            last = (
+                self.db.query(SchoolClass.sort_order)
+                .filter(
+                    SchoolClass.church_id == church_id,
+                    SchoolClass.sort_order.is_not(None),
+                )
+                .order_by(SchoolClass.sort_order.desc())
+                .first()
+            )
+            sort_order = (last[0] if last is not None else 0) + 1
         school_class = SchoolClass(
             name=data.name.strip(),
             academic_year=data.academic_year,
             church_id=church_id,
+            sort_order=sort_order,
+            next_class_id=data.next_class_id,
+            is_terminal=bool(data.is_terminal),
         )
         self.db.add(school_class)
         commit(self.db, f"Class create name={data.name}")
@@ -61,9 +83,22 @@ class ClassService(BaseService):
     def update(self, class_id: int, data: SchoolClassUpdate) -> SchoolClass:
         school_class = self.get(class_id)
         ensure_roles(self.user, *CLASS_KEEPERS)
+        fields = data.model_dump(exclude_unset=True)
+        if "next_class_id" in fields:
+            self._validate_next_class(school_class.church_id, fields["next_class_id"])
         apply_update(school_class, data, strip=("name",))
         commit(self.db, f"Class update id={class_id}")
         return school_class
+
+    def _validate_next_class(self, church_id: int | None, next_class_id: int | None) -> None:
+        if next_class_id is None:
+            return
+        nxt = self.db.get(SchoolClass, next_class_id)
+        if nxt is None or nxt.church_id != church_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="الفصل التالي لازم يكون في نفس الكنيسة.",
+            )
 
     def delete(self, class_id: int) -> None:
         school_class = self.get(class_id)
@@ -83,6 +118,9 @@ class ClassService(BaseService):
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Move the class's assignments out first.",
             )
+        self.db.query(SchoolClass).filter(
+            SchoolClass.next_class_id == class_id
+        ).update({SchoolClass.next_class_id: None}, synchronize_session=False)
         self.db.delete(school_class)
         commit(self.db, f"Class delete id={class_id}")
 

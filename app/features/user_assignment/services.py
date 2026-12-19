@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Query
 
@@ -20,6 +22,7 @@ from app.core.data.common import (
     scope_assignments,
 )
 from app.features.person.models.person import Person
+from app.features.promotion.services import resolve_service_year
 from app.features.role.models.role import Role
 from app.features.school_class.models.school_class import SchoolClass
 from app.features.user_assignment.models.user_assignment import UserAssignment
@@ -32,14 +35,20 @@ from app.features.user_assignment.schemas.user_assignment import (
 class UserAssignmentService(BaseService):
     """Read within the login's classes; write for amin level and above."""
 
-    def query(self) -> Query:
-        return scope_assignments(self.db, self.db.query(UserAssignment), self.user)
+    def query(self, *, mode: str = "active_only") -> Query:
+        return scope_assignments(
+            self.db, self.db.query(UserAssignment), self.user, mode=mode
+        )
 
     def get_all(self) -> list[UserAssignment]:
         return self.query().order_by(UserAssignment.id).all()
 
     def get_by_id(self, assignment_id: int) -> UserAssignment:
-        assignment = self.query().filter(UserAssignment.id == assignment_id).first()
+        assignment = (
+            self.query(mode="with_history")
+            .filter(UserAssignment.id == assignment_id)
+            .first()
+        )
         if assignment is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -57,13 +66,16 @@ class UserAssignmentService(BaseService):
             # خادم بيسجّل ولد: يقدر يختار أي فصل في كنيسته (مش فصله بس).
             any_class_in_church=not is_manager(self.user),
         )
+        church_id = self.church_for(
+            data.church_id, class_id=data.class_id, person=person
+        )
+        year = resolve_service_year(self.db, church_id, data.service_year_id)
         assignment = UserAssignment(
-            church_id=self.church_for(
-                data.church_id, class_id=data.class_id, person=person
-            ),
+            church_id=church_id,
             person_id=person.id,
             role_id=role.id,
             class_id=data.class_id,
+            service_year_id=year.id,
             is_active=True if data.is_active is None else data.is_active,
         )
         self.db.add(assignment)
@@ -94,7 +106,21 @@ class UserAssignmentService(BaseService):
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="The assignment and the class must belong to the same church.",
             )
-        apply_update(assignment, data, skip=("church_id",))
+        was_active = bool(assignment.is_active)
+        wants_active = fields.get("is_active", was_active)
+        apply_update(assignment, data, skip=("church_id", "end_reason"))
+        if wants_active is False and was_active:
+            assignment.ended_at = date.today()
+            assignment.end_reason = data.end_reason or "moved"
+        elif wants_active is True and not was_active:
+            # Manual reactivation belongs to the current service year.
+            year = resolve_service_year(self.db, assignment.church_id, None)
+            assignment.service_year_id = year.id
+            assignment.ended_at = None
+            assignment.end_reason = None
+        if assignment.is_active and assignment.service_year_id is None:
+            year = resolve_service_year(self.db, assignment.church_id, None)
+            assignment.service_year_id = year.id
         commit(self.db, f"Assignment update id={assignment_id}")
         return assignment
 

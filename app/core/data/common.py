@@ -1033,15 +1033,28 @@ def scope_classes(db: Session, query: Query, model, user: User) -> Query:
     return query if class_ids is None else query.filter(model.class_id.in_(class_ids))
 
 
-def scope_assignments(db: Session, query: Query, user: User) -> Query:
+def scope_assignments(
+    db: Session, query: Query, user: User, *, mode: str = "active_only"
+) -> Query:
+    """Assignments in caller scope.
+
+    ``mode='active_only'`` (default) keeps daily screens clean; ``mode='with_history'``
+    is used only by history screens that need closed assignments too.
+    """
     if is_only_boy(user):
-        return scope_church(query, UserAssignment, user).filter(
+        query = scope_church(query, UserAssignment, user).filter(
             UserAssignment.person_id == (user.person_id or -1)
         )
-    ensure_staff(user)
-    if is_unrestricted(user) or RoleEnum.ABONA in effective_role_enums(user):
-        return scope_church(query, UserAssignment, user)
-    return scope_classes(db, query, UserAssignment, user)
+    else:
+        ensure_staff(user)
+        if not (
+            is_unrestricted(user)
+            or RoleEnum.ABONA in effective_role_enums(user)
+        ):
+            query = scope_classes(db, query, UserAssignment, user)
+    if mode == "active_only":
+        query = query.filter(UserAssignment.is_active.is_(True))
+    return query
 
 
 def scope_visit_assignments(
@@ -1673,12 +1686,17 @@ def ensure_assignment(
     class_id: int | None = None,
     is_active: bool = True,
 ) -> UserAssignment:
-    """Find (or create) the unique assignment for one person/role/church/class."""
+    """Find (or create) the unique *active* assignment for one person/role/class.
+
+    An old closed assignment is history and is never reactivated silently; a
+    new row is opened in the current service year instead.
+    """
     role = role_by_name(db, role_name)
     query = db.query(UserAssignment).filter(
         UserAssignment.person_id == person_id,
         UserAssignment.church_id == church_id,
         UserAssignment.role_id == role.id,
+        UserAssignment.is_active.is_(True),
     )
     if class_id is None:
         query = query.filter(UserAssignment.class_id.is_(None))
@@ -1686,17 +1704,23 @@ def ensure_assignment(
         query = query.filter(UserAssignment.class_id == class_id)
     assignment = query.first()
     if assignment is None:
+        year_id = None
+        try:
+            from app.features.promotion.services import ensure_current_service_year
+
+            year_id = ensure_current_service_year(db, church_id).id
+        except Exception:  # pragma: no cover - year table missing on old test DBs
+            year_id = None
         assignment = UserAssignment(
             person_id=person_id,
             church_id=church_id,
             role_id=role.id,
             class_id=class_id,
+            service_year_id=year_id,
             is_active=is_active,
         )
         db.add(assignment)
         db.flush()
-    elif is_active and not assignment.is_active:
-        assignment.is_active = True
     return assignment
 
 
@@ -1721,9 +1745,15 @@ def deactivate_role_assignments(
         )
         .all()
     )
+    from datetime import date as _date
+
     for row in rows:
         if row.class_id not in keep:
             row.is_active = False
+            if row.ended_at is None:
+                row.ended_at = _date.today()
+            if row.end_reason is None:
+                row.end_reason = "moved"
 
 
 # ====================================================== confession visits

@@ -1,6 +1,9 @@
 """Database layer: engine, session factory, declarative Base, and baseline seed."""
 
+from datetime import date
+
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 from app.config.logger import get_logger
@@ -507,6 +510,343 @@ def _ensure_image_folder_target() -> None:
     logger.info("images reference_folder_id ready")
 
 
+#: Default progression order used when classes are first upgraded.
+_CLASS_ORDER = (
+    "أولي ابتدائي",
+    "تانية ابتدائي",
+    "تالتة ابتدائي",
+    "رابعة ابتدائي",
+    "خامسة ابتدائي",
+    "سادسة ابتدائي",
+    "أولي اعدادي",
+    "تانية اعدادي",
+    "تالتة اعدادي",
+    "أولي ثانوي",
+    "تانية ثانوي",
+    "تالتة ثانوي",
+    "شباب",
+)
+
+
+def _ensure_progression_schema() -> None:
+    """Upgrade an older database for service years, promotions and history.
+
+    Adds the progression columns on ``school_classes``, the service-year
+    columns on ``user_assigns``, the partial unique index on active
+    assignments, the national-id unique index, and fixes the Milad Adel seed
+    account (stage amin only, never ABONA). Idempotent: a no-op after the
+    first boot.
+    """
+    if engine.dialect.name != "postgresql":
+        return
+    with engine.begin() as conn:
+        # 1) school_classes: progression path.
+        conn.execute(
+            text("ALTER TABLE school_classes ADD COLUMN IF NOT EXISTS sort_order INTEGER")
+        )
+        conn.execute(
+            text(
+                "ALTER TABLE school_classes ADD COLUMN IF NOT EXISTS next_class_id INTEGER "
+                "REFERENCES school_classes(id) ON DELETE SET NULL"
+            )
+        )
+        conn.execute(
+            text(
+                "ALTER TABLE school_classes ADD COLUMN IF NOT EXISTS is_terminal "
+                "BOOLEAN NOT NULL DEFAULT FALSE"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_school_classes_sort_order "
+                "ON school_classes (sort_order)"
+            )
+        )
+
+        # 2) user_assigns: service year + closure history.
+        conn.execute(
+            text(
+                "ALTER TABLE user_assigns ADD COLUMN IF NOT EXISTS service_year_id INTEGER "
+                "REFERENCES service_years(id) ON DELETE SET NULL"
+            )
+        )
+        conn.execute(
+            text("ALTER TABLE user_assigns ADD COLUMN IF NOT EXISTS ended_at DATE")
+        )
+        conn.execute(
+            text(
+                "ALTER TABLE user_assigns ADD COLUMN IF NOT EXISTS end_reason VARCHAR(32)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_user_assigns_service_year_id "
+                "ON user_assigns (service_year_id)"
+            )
+        )
+
+        # 3) persons.national_id unique (empty strings become NULL first).
+        conn.execute(
+            text(
+                "UPDATE persons SET national_id = NULL "
+                "WHERE national_id IS NOT NULL AND btrim(national_id) = ''"
+            )
+        )
+        try:
+            conn.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_persons_national_id "
+                    "ON persons (national_id) "
+                    "WHERE national_id IS NOT NULL AND national_id <> ''"
+                )
+            )
+        except SQLAlchemyError:
+            logger.warning(
+                "persons.national_id has duplicates - unique index not created"
+            )
+
+        # 4) Service years: one current year per church.
+        today = date.today()
+        start_year = today.year if today.month >= 9 else today.year - 1
+        year_name = f"{start_year}/{start_year + 1}"
+        churches = [row[0] for row in conn.execute(text("SELECT id FROM churches"))]
+        for church_id in churches:
+            current = conn.execute(
+                text(
+                    "SELECT id FROM service_years "
+                    "WHERE church_id = :c AND is_current"
+                ),
+                {"c": church_id},
+            ).first()
+            if current is not None:
+                continue
+            existing = conn.execute(
+                text(
+                    "SELECT id FROM service_years WHERE church_id = :c "
+                    "ORDER BY starts_on DESC, id DESC LIMIT 1"
+                ),
+                {"c": church_id},
+            ).first()
+            if existing is not None:
+                conn.execute(
+                    text("UPDATE service_years SET is_current = TRUE WHERE id = :id"),
+                    {"id": existing[0]},
+                )
+            else:
+                conn.execute(
+                    text(
+                        "INSERT INTO service_years "
+                        "(church_id, name, starts_on, ends_on, is_current) "
+                        "VALUES (:c, :n, :s, :e, TRUE)"
+                    ),
+                    {
+                        "c": church_id,
+                        "n": year_name,
+                        "s": date(start_year, 9, 1),
+                        "e": date(start_year + 1, 8, 31),
+                    },
+                )
+
+        # 5) Backfill active assignments with their church's current year.
+        conn.execute(
+            text(
+                "UPDATE user_assigns AS a SET service_year_id = sy.id "
+                "FROM service_years AS sy "
+                "WHERE a.service_year_id IS NULL AND a.is_active "
+                "AND sy.church_id = a.church_id AND sy.is_current"
+            )
+        )
+
+        # 6) Unique active assignment index (history rows stay free).
+        conn.execute(
+            text("DROP INDEX IF EXISTS uq_user_assigns_person_role_class")
+        )
+        conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS "
+                "uq_user_assigns_active_person_role_class_year "
+                "ON user_assigns (person_id, role_id, church_id, "
+                "COALESCE(class_id, 0), COALESCE(service_year_id, 0)) "
+                "WHERE is_active"
+            )
+        )
+
+        # 7) Default class order + chain for known church class names.
+        for rank, name in enumerate(_CLASS_ORDER, start=1):
+            conn.execute(
+                text(
+                    "UPDATE school_classes SET sort_order = :r "
+                    "WHERE sort_order IS NULL AND name = :n"
+                ),
+                {"r": rank, "n": name},
+            )
+        conn.execute(
+            text(
+                "UPDATE school_classes SET is_terminal = TRUE "
+                "WHERE name = 'شباب' AND next_class_id IS NULL"
+            )
+        )
+        rows = conn.execute(
+            text(
+                "SELECT id, church_id, name, next_class_id, is_terminal "
+                "FROM school_classes ORDER BY church_id, sort_order NULLS LAST, id"
+            )
+        ).all()
+        by_church: dict[int, list] = {}
+        for row in rows:
+            by_church.setdefault(row.church_id, []).append(row)
+        for church_rows in by_church.values():
+            by_name = {}
+            for row in church_rows:
+                by_name.setdefault(row.name, row)
+            for name, next_name in zip(_CLASS_ORDER, _CLASS_ORDER[1:]):
+                row = by_name.get(name)
+                nxt = by_name.get(next_name)
+                if row is None or nxt is None:
+                    continue
+                if row.next_class_id is None and not row.is_terminal and row.id != nxt.id:
+                    conn.execute(
+                        text(
+                            "UPDATE school_classes SET next_class_id = :nid "
+                            "WHERE id = :id AND next_class_id IS NULL"
+                        ),
+                        {"nid": nxt.id, "id": row.id},
+                    )
+
+        # 8) Milad Adel: stage amin only for grades 3-6, never ABONA.
+        person = conn.execute(
+            text(
+                "SELECT id, church_id FROM persons "
+                "WHERE phone = :p OR full_name = :n "
+                "ORDER BY (phone = :p) DESC, id LIMIT 1"
+            ),
+            {"p": "01227282162", "n": "ميلاد عادل"},
+        ).first()
+        if person is not None:
+            person_id, church_id = int(person[0]), int(person[1])
+            abona_id = conn.execute(
+                text("SELECT id FROM roles WHERE name = 'ABONA'")
+            ).scalar()
+            general_id = conn.execute(
+                text("SELECT id FROM roles WHERE name = 'GENERAL_ADMIN'")
+            ).scalar()
+            account_role = conn.execute(
+                text(
+                    "SELECT role::text FROM users WHERE person_id = :p LIMIT 1"
+                ),
+                {"p": person_id},
+            ).scalar()
+            abona_active = (
+                conn.execute(
+                    text(
+                        "SELECT 1 FROM user_assigns WHERE person_id = :p "
+                        "AND role_id = :r AND is_active LIMIT 1"
+                    ),
+                    {"p": person_id, "r": abona_id},
+                ).first()
+                is not None
+                if abona_id is not None
+                else False
+            )
+            general_active = (
+                conn.execute(
+                    text(
+                        "SELECT 1 FROM user_assigns WHERE person_id = :p "
+                        "AND role_id = :r AND is_active LIMIT 1"
+                    ),
+                    {"p": person_id, "r": general_id},
+                ).first()
+                is not None
+                if general_id is not None
+                else False
+            )
+            if account_role == "abona" or (abona_active and not general_active):
+                conn.execute(
+                    text(
+                        "UPDATE users SET role = 'general_admin' "
+                        "WHERE person_id = :p AND role::text = 'abona'"
+                    ),
+                    {"p": person_id},
+                )
+                if abona_id is not None:
+                    conn.execute(
+                        text(
+                            "UPDATE user_assigns SET is_active = FALSE, "
+                            "ended_at = COALESCE(ended_at, CURRENT_DATE), "
+                            "end_reason = COALESCE(end_reason, 'moved') "
+                            "WHERE person_id = :p AND role_id = :r AND is_active"
+                        ),
+                        {"p": person_id, "r": abona_id},
+                    )
+                if general_id is not None:
+                    year_id = conn.execute(
+                        text(
+                            "SELECT id FROM service_years "
+                            "WHERE church_id = :c AND is_current LIMIT 1"
+                        ),
+                        {"c": church_id},
+                    ).scalar()
+                    for class_name in (
+                        "تالتة ابتدائي",
+                        "رابعة ابتدائي",
+                        "خامسة ابتدائي",
+                        "سادسة ابتدائي",
+                    ):
+                        class_id = conn.execute(
+                            text(
+                                "SELECT id FROM school_classes "
+                                "WHERE church_id = :c AND name = :n "
+                                "ORDER BY id LIMIT 1"
+                            ),
+                            {"c": church_id, "n": class_name},
+                        ).scalar()
+                        if class_id is None:
+                            continue
+                        exists = conn.execute(
+                            text(
+                                "SELECT 1 FROM user_assigns WHERE person_id = :p "
+                                "AND role_id = :r AND church_id = :c "
+                                "AND class_id = :cl AND is_active LIMIT 1"
+                            ),
+                            {
+                                "p": person_id,
+                                "r": general_id,
+                                "c": church_id,
+                                "cl": class_id,
+                            },
+                        ).first()
+                        if exists is None:
+                            conn.execute(
+                                text(
+                                    "INSERT INTO user_assigns "
+                                    "(church_id, person_id, role_id, class_id, "
+                                    "service_year_id, is_active, created_at) "
+                                    "VALUES (:c, :p, :r, :cl, :y, TRUE, NOW())"
+                                ),
+                                {
+                                    "c": church_id,
+                                    "p": person_id,
+                                    "r": general_id,
+                                    "cl": class_id,
+                                    "y": year_id,
+                                },
+                            )
+            elif account_role == "general_admin":
+                # Account already fixed; make sure no stale ABONA row lingers
+                # and the four stage classes are active.
+                if abona_id is not None:
+                    conn.execute(
+                        text(
+                            "UPDATE user_assigns SET is_active = FALSE, "
+                            "ended_at = COALESCE(ended_at, CURRENT_DATE), "
+                            "end_reason = COALESCE(end_reason, 'moved') "
+                            "WHERE person_id = :p AND role_id = :r AND is_active"
+                        ),
+                        {"p": person_id, "r": abona_id},
+                    )
+    logger.info("progression / service years schema ready")
+
+
 def create_tables() -> None:
     """Ensure all ORM tables exist on fresh DBs and baseline roles/church are seeded.
 
@@ -526,6 +866,13 @@ def create_tables() -> None:
     from app.features.person.models.person import Person  # noqa: F401
     from app.features.role.models.role import Role  # noqa: F401
     from app.features.school_class.models.school_class import SchoolClass  # noqa: F401
+    from app.features.school_class.models.general_admin_class import (  # noqa: F401
+        GeneralAdminClass,
+    )
+    from app.features.promotion.models import (  # noqa: F401
+        PromotionBatch,
+        ServiceYear,
+    )
     from app.features.subscription.models.subscription import Subscription  # noqa: F401
     from app.features.task.models.task import Task  # noqa: F401
     from app.features.task_value.models.task_value import TaskValue  # noqa: F401
@@ -571,6 +918,7 @@ def create_tables() -> None:
     _ensure_inventory_columns()
     _ensure_task_schema()
     _ensure_image_folder_target()
+    _ensure_progression_schema()
     _seed_roles()
     _ensure_default_church()
 
