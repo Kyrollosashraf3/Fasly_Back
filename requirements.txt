@@ -25,3 +25,9 @@ boto3
 # web push (notifications to the servants' phones)
 pywebpush
 
+# face recognition (بصمة الوجه) - InsightFace ArcFace on CPU
+numpy
+onnxruntime
+opencv-python-headless
+insightface
+

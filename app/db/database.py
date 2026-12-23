@@ -51,6 +51,11 @@ TENANT_TABLES = (
     "images",
     "reference_folders",
     "reference_folder_classes",
+    "boy_wallets",
+    "wallet_transactions",
+    "class_token_budgets",
+    "team_token_entries",
+    "person_faces",
 )
 
 _ROLE_SEED = (
@@ -847,6 +852,63 @@ def _ensure_progression_schema() -> None:
     logger.info("progression / service years schema ready")
 
 
+def _ensure_wallet_schema() -> None:
+    """Give older ``subscriptions`` the payment type column (money / tokens).
+
+    New wallet/team-token/budget tables are created by ``create_all``; only the
+    new column on the existing subscriptions table needs an explicit ALTER.
+    Idempotent: a no-op after the first boot.
+    """
+    if engine.dialect.name != "postgresql":
+        return
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS "
+                "payment_type VARCHAR(16) NOT NULL DEFAULT 'money'"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_subscriptions_payment_type "
+                "ON subscriptions (payment_type)"
+            )
+        )
+    logger.info("wallet / subscription payment_type schema ready")
+
+
+def _ensure_saas_schema() -> None:
+    """Give older ``churches`` the SaaS package columns.
+
+    ``create_all`` adds the new ``plans`` table but never a missing column, so
+    an existing database would answer every church read with
+    ``UndefinedColumn: churches.plan_id``. Idempotent: a no-op after the first
+    boot.
+    """
+    if engine.dialect.name != "postgresql":
+        return
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "ALTER TABLE churches ADD COLUMN IF NOT EXISTS plan_id INTEGER "
+                "REFERENCES plans(id) ON DELETE SET NULL"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_churches_plan_id "
+                "ON churches (plan_id)"
+            )
+        )
+        conn.execute(
+            text(
+                "ALTER TABLE churches ADD COLUMN IF NOT EXISTS "
+                "plan_started_at DATE"
+            )
+        )
+    logger.info("SaaS plan columns ready on churches")
+
+
 def create_tables() -> None:
     """Ensure all ORM tables exist on fresh DBs and baseline roles/church are seeded.
 
@@ -890,6 +952,13 @@ def create_tables() -> None:
         ReferenceFolderClass,
     )
     from app.features.visits.models import Visit, VisitReq, VisitTimeSheet
+    from app.features.wallet.models import (  # noqa: F401
+        BoyWallet,
+        ClassTokenBudget,
+        TeamTokenEntry,
+        WalletTransaction,
+    )
+    from app.features.face.models.face import PersonFace  # noqa: F401
 
     from app.features.lessons.models import (  # noqa: F401
         Lesson,
@@ -910,6 +979,7 @@ def create_tables() -> None:
     from app.features.user_assignment.models.user_assignment import (  # noqa: F401
         UserAssignment,
     )
+    from app.features.saas.models.plan import Plan  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
     _ensure_role_enum_values()
@@ -919,6 +989,8 @@ def create_tables() -> None:
     _ensure_task_schema()
     _ensure_image_folder_target()
     _ensure_progression_schema()
+    _ensure_wallet_schema()
+    _ensure_saas_schema()
     _seed_roles()
     _ensure_default_church()
 

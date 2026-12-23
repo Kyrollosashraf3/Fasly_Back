@@ -198,6 +198,26 @@ class TaskValueService(BaseService):
             created_by=self.user_id,
         )
         self.db.add(record)
+        self.db.flush()
+        # لما الولد يسمّع، قيمة المسابقة تنتقل تلقائيًا لمحفظته.
+        if task.value and task.value > 0:
+            from app.features.promotion.services import ensure_current_service_year
+            from app.features.wallet.services import wallet_credit
+
+            year = ensure_current_service_year(self.db, record.church_id)
+            wallet_credit(
+                self.db,
+                church_id=record.church_id,
+                person_id=boy_assignment.person_id,
+                amount=task.value,
+                kind="task_reward",
+                class_id=record.class_id,
+                service_year_id=year.id,
+                ref_type="task_value",
+                ref_id=record.id,
+                note=f"مكافأة مسابقة: {task.task_name}",
+                created_by=self.user_id,
+            )
         commit(
             self.db,
             f"TaskValue create task={task.id} boy_assignment={boy_assignment.id}",

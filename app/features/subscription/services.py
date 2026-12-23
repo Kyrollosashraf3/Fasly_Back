@@ -25,7 +25,8 @@ from app.models.enums import RoleEnum, SubscriptionTypeEnum
 from app.features.subscription.models.subscription import Subscription
 from app.features.trip.models.trip import Trip
 from app.features.trip.models.trip_assignment import TripAssignment
- 
+from app.features.promotion.services import ensure_current_service_year
+from app.features.wallet.services import wallet_credit, wallet_debit
 from app.features.user.models.user import User
 from app.features.user_assignment.models.user_assignment import UserAssignment
 from app.features.subscription.schemas.subscription import (
@@ -153,6 +154,7 @@ class SubscriptionService(BaseService):
                 Subscription.boy_assignment_id == assignment.id,
                 Subscription.trip_id == data.trip_id,
                 Subscription.value == data.value,
+                Subscription.payment_type == data.payment_type,
                 Subscription.created_at >= created_at - timedelta(minutes=2),
                 Subscription.created_at <= created_at + timedelta(minutes=2),
             )
@@ -168,6 +170,7 @@ class SubscriptionService(BaseService):
         # Get boy's summary to check balance
         boy_summary = self._assignment_summary(trip, assignment)
 
+        is_tokens = data.payment_type == "tokens"
         if data.type == SubscriptionTypeEnum.CHARGE:
             # حالة الدفع: لا يُسمح بمبلغ أكبر من الباقي عليه
             if data.value > boy_summary.remaining:
@@ -190,12 +193,29 @@ class SubscriptionService(BaseService):
             trip_id=data.trip_id,
             type=SubscriptionTypeEnum(data.type),
             value=data.value,
+            payment_type=data.payment_type,
             note=data.note,
             date=data.date or date.today(),
             created_at=created_at,
             created_by=self.user_id,
         )
         self.db.add(sub)
+        self.db.flush()
+        if is_tokens and data.type == SubscriptionTypeEnum.CHARGE and data.value > 0:
+            year = ensure_current_service_year(self.db, assignment.church_id)
+            wallet_debit(
+                self.db,
+                church_id=assignment.church_id,
+                person_id=assignment.person_id,
+                amount=data.value,
+                kind="trip_payment",
+                class_id=assignment.class_id,
+                service_year_id=year.id,
+                ref_type="subscription",
+                ref_id=sub.id,
+                note=f"اشتراك رحلة بالطايو: {trip.name}",
+                created_by=self.user_id,
+            )
         commit(
             self.db,
             f"Subscription create assignment={assignment.id} trip={data.trip_id}",
@@ -223,7 +243,7 @@ class SubscriptionService(BaseService):
                     detail="يمكنك تعديل اشتراكات أولاد فصلك فقط.",
                 )
 
-        apply_update(sub, data)
+        apply_update(sub, data, skip=("payment_type",))
         if data.type is not None:
             sub.type = SubscriptionTypeEnum(data.type)
         commit(self.db, f"Subscription update id={sub_id}")
@@ -250,6 +270,27 @@ class SubscriptionService(BaseService):
                     detail="يمكنك حذف اشتراكات أولاد فصلك فقط.",
                 )
 
+        if (
+            sub.payment_type == "tokens"
+            and sub.type == SubscriptionTypeEnum.CHARGE
+            and sub.value > 0
+            and sub.boy_assignment is not None
+        ):
+            assignment = sub.boy_assignment
+            year = ensure_current_service_year(self.db, sub.church_id)
+            wallet_credit(
+                self.db,
+                church_id=sub.church_id,
+                person_id=assignment.person_id,
+                amount=sub.value,
+                kind="refund",
+                class_id=assignment.class_id,
+                service_year_id=year.id,
+                ref_type="subscription",
+                ref_id=sub.id,
+                note="استرجاع طايو اشتراك رحلة",
+                created_by=self.user_id,
+            )
         self.db.delete(sub)
         commit(self.db, f"Subscription delete id={sub_id}")
 
@@ -362,6 +403,7 @@ class SubscriptionService(BaseService):
             .filter(
                 Subscription.trip_id == trip.id,
                 Subscription.boy_assignment_id == assignment.id,
+                Subscription.payment_type == "money",
             )
             .all()
         )
@@ -411,7 +453,10 @@ class SubscriptionService(BaseService):
     def _paid_totals(self, trip_id: int) -> dict[int, int]:
         """صافي المدفوع لكل assignment (مصروف ناقص استرداد)."""
         totals: dict[int, int] = {}
-        for row in self.db.query(Subscription).filter(Subscription.trip_id == trip_id):
+        for row in self.db.query(Subscription).filter(
+            Subscription.trip_id == trip_id,
+            Subscription.payment_type == "money",
+        ):
             delta = row.value if row.type == SubscriptionTypeEnum.CHARGE else -row.value
             totals[row.boy_assignment_id] = totals.get(row.boy_assignment_id, 0) + delta
         return totals
@@ -499,7 +544,10 @@ class SubscriptionService(BaseService):
 
         subs = (
             self.db.query(Subscription)
-            .filter(Subscription.trip_id == trip_id)
+            .filter(
+                Subscription.trip_id == trip_id,
+                Subscription.payment_type == "money",
+            )
             .all()
         )
         boys_in_class = self._trip_boy_assignments(
@@ -564,6 +612,7 @@ class SubscriptionService(BaseService):
             .filter(
                 Subscription.trip_id == trip_id,
                 Subscription.boy_assignment_id == boy_id,
+                Subscription.payment_type == "money",
             )
             .all()
         )

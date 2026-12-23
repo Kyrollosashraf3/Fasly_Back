@@ -5,11 +5,13 @@ from sqlalchemy import (
     Column,
     Date,
     DateTime,
+    ForeignKey,
     Integer,
     String,
     Text,
     func,
 )
+from sqlalchemy.orm import relationship
 
 from app.db.database import Base
 
@@ -34,6 +36,15 @@ class Church(Base):
     phone_2 = Column(String(50), nullable=True)
     is_active = Column(Boolean, nullable=False, default=True, index=True)
     expiry_date = Column(Date, nullable=True, index=True)
+    #: The SaaS package this church paid for (see ``plans``).
+    plan_id = Column(
+        Integer,
+        ForeignKey("plans.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    #: The day the package was activated; the expiry derives from it.
+    plan_started_at = Column(Date, nullable=True)
     created_at = Column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -43,6 +54,42 @@ class Church(Base):
         server_default=func.now(),
         onupdate=func.now(),
     )
+
+    plan = relationship("Plan", viewonly=True)
+
+    @property
+    def plan_name(self) -> str | None:
+        return self.plan.name if self.plan is not None else None
+
+    @property
+    def plan_period(self) -> str | None:
+        return self.plan.billing_period if self.plan is not None else None
+
+    @property
+    def plan_price(self) -> float | None:
+        return float(self.plan.price) if self.plan is not None else None
+
+    @property
+    def max_persons(self) -> int | None:
+        return self.plan.max_persons if self.plan is not None else None
+
+    @property
+    def persons_count(self) -> int:
+        """Rows this church holds in ``persons`` - the plan's usage figure."""
+        from sqlalchemy import func as _func
+        from sqlalchemy.orm import object_session
+
+        from app.features.person.models.person import Person
+
+        session = object_session(self)
+        if session is None:
+            return 0
+        return int(
+            session.query(_func.count(Person.id))
+            .filter(Person.church_id == self.id)
+            .scalar()
+            or 0
+        )
 
     @property
     def expired(self) -> bool:

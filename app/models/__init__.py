@@ -40,6 +40,10 @@ _MODEL_MODULES = {
     "ServiceYear": "app.features.promotion.models",
     "PromotionBatch": "app.features.promotion.models",
     "GeneralAdminClass": "app.features.school_class.models.general_admin_class",
+    "BoyWallet": "app.features.wallet.models",
+    "WalletTransaction": "app.features.wallet.models",
+    "ClassTokenBudget": "app.features.wallet.models",
+    "TeamTokenEntry": "app.features.wallet.models",
 }
 
 

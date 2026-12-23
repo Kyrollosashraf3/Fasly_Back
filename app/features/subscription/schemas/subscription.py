@@ -18,7 +18,10 @@ class SubscriptionCreate(BaseModel):
     type: SubscriptionType = Field(
         "charge", description="charge = مصروف، recover = استرداد"
     )
-    value: int = Field(..., ge=0, description="المبلغ بالجنيه")
+    value: int = Field(..., ge=0, description="المبلغ بالجنيه أو بعدد الطايو")
+    payment_type: Literal["money", "tokens"] = Field(
+        "money", description="money = فلوس، tokens = طايو من المحفظة"
+    )
     note: str | None = Field(
         None, description="ملاحظة تُسجل مع الدفعة (مثال: سبب الاسترداد، ملاحظة من الخادم)"
     )
@@ -37,6 +40,7 @@ class SubscriptionUpdate(BaseModel):
     """تعديل جزئي لحركة مالية."""
     type: SubscriptionType | None = None
     value: int | None = Field(None, ge=0)
+    payment_type: Literal["money", "tokens"] | None = None
     note: str | None = Field(
         None, description="ملاحظة تُسجل مع الدفعة"
     )
@@ -57,6 +61,7 @@ class SubscriptionResponse(ORMResponse):
     trip_id: int
     type: SubscriptionTypeEnum
     value: int
+    payment_type: str = "money"
     created_at: datetime
     created_by: int | None = None
     created_by_name: str | None = None

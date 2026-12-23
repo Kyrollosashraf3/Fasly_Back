@@ -24,6 +24,12 @@ class ChurchCreate(BaseModel):
     expiry_date: date | None = Field(
         None, description="Subscription expiry; NULL means no expiry"
     )
+    plan_id: int | None = Field(
+        None, description="The SaaS package this church is subscribed to"
+    )
+    plan_started_at: date | None = Field(
+        None, description="Activation day; today when a plan is chosen"
+    )
 
     @field_validator("name", mode="before")
     @classmethod
@@ -49,6 +55,8 @@ class ChurchUpdate(BaseModel):
     phone_2: str | None = Field(None, max_length=50)
     is_active: bool | None = None
     expiry_date: date | None = None
+    plan_id: int | None = None
+    plan_started_at: date | None = None
 
     @field_validator("name", mode="before")
     @classmethod
@@ -70,6 +78,14 @@ class ChurchResponse(ORMResponse):
     phone_2: str | None = None
     is_active: bool
     expiry_date: date | None = None
+    plan_id: int | None = None
+    plan_started_at: date | None = None
+    # resolved from the Church.plan relationship / properties
+    plan_name: str | None = None
+    plan_period: str | None = None
+    plan_price: float | None = None
+    max_persons: int | None = None
+    persons_count: int = 0
     created_at: datetime
     # resolved from the Church.expired / Church.usable properties
     expired: bool = False

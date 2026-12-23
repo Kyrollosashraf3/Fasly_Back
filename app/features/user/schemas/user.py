@@ -257,6 +257,8 @@ class UserResponse(ORMResponse):
     assignments: list[dict] = []
     available_roles: list[str] = []
     accessible_class_ids: list[int] = []
+    #: The church's SaaS subscription snapshot; None for the platform owner.
+    subscription: dict | None = None
 
 
 class Token(BaseModel):

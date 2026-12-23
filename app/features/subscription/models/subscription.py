@@ -67,6 +67,10 @@ class Subscription(Base):
         index=True,
     )
     value = Column(Integer, nullable=False, default=0)
+    # money = جنيه، tokens = طايو من محفظة الولد
+    payment_type = Column(
+        String(16), nullable=False, default="money", server_default="money", index=True
+    )
     note = Column(String, nullable=True)
     date = Column(Date, nullable=True)
 

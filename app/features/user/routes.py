@@ -92,8 +92,24 @@ def finish_signup(
 
 
 @router.get("/me", response_model=UserResponse)
-def read_users_me(current_user: User = Depends(get_current_user)):
-    return current_user
+def read_users_me(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """The caller's profile, plus his church's subscription note.
+
+    The sign-in check lives here: every login reads this endpoint right after
+    the token, so an expired or expiring package shows up as a note at once.
+    """
+    payload = UserResponse.model_validate(current_user)
+    if current_user.church_id is not None:
+        from app.features.church.models.church import Church
+        from app.features.saas.services import subscription_for_church
+
+        payload.subscription = subscription_for_church(
+            db, db.get(Church, current_user.church_id)
+        )
+    return payload
 
 
 @router.get("/users", response_model=list[UserResponse])

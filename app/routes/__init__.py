@@ -30,6 +30,9 @@ from app.features.promotion.routes import (
     promotions_router,
     service_years_router,
 )
+from app.features.wallet.routes import boy_router, router as wallet_router
+from app.features.face.routes import router as face_router
+from app.features.saas.routes import router as saas_router
 
 __all__ = [
     "base_router",
@@ -60,4 +63,8 @@ __all__ = [
     "references_router",
     "service_years_router",
     "promotions_router",
+    "wallet_router",
+    "boy_router",
+    "face_router",
+    "saas_router",
 ]

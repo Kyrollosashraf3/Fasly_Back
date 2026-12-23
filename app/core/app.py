@@ -52,6 +52,10 @@ from app.routes import (
     references_router,
     promotions_router,
     service_years_router,
+    wallet_router,
+    boy_router,
+    face_router,
+    saas_router,
 )
 
 logger = get_logger(__name__)
@@ -145,6 +149,10 @@ class FaslyApplication:
             references_router,
             service_years_router,
             promotions_router,
+            wallet_router,
+            boy_router,
+            face_router,
+            saas_router,
             dashboard_router,
         ):
             self.app.include_router(router)
