@@ -372,3 +372,32 @@ npm run build
 --------------------------------------------------------------------------------
 # نهاية التوثيق
 ================================================================================
+--------------------------------------------------------------------------------
+## 16. تحديثات حديثة (SaaS + مراجع + ترقية سنوية + الطايو + صور الأشخاص)
+--------------------------------------------------------------------------------
+16.1 SaaS (app/features/saas/): باكدجات واشتراكات لل churches، landing page، billing،
+    _ensure_saas_schema في database.py. Vite prefixes: /saas.
+16.2 ServiceYear & Promotions (app/features/promotion/):
+    - models: ServiceYear (unique church_id+name), PromotionBatch.
+    - services: ServiceYearService.list يزامن أعوام الفصول (school_classes.academic_year)
+      إلى service_years (create لو ناقصة، is_current=False، 1/9 → 31/8).
+    - endpoints: /service-years, /promotions (GET/POST).
+    - /promotions يقرأ من service_years (لا من academic_year فقط).
+16.3 References (app/features/reference/):
+    - models: ReferenceFolder, ReferenceFolderClass.
+    - services: list_folders, search (GET /reference-folders/search?q=) يحترم صلاحيات
+      رؤية الفولدرات (folder_visible, effective_scopes, my_class_ids).
+    - _ensure_parent_scope: الفولدر الفرعي يختار من فصول الأب بس.
+    - routes: /reference-folders, /reference-folders/search (قبل /{folder_id}).
+16.4 Wallet/Tokens (app/features/wallet/):
+    - models: BoyWallet, ClassTokenBudget, TeamTokenEntry, WalletTransaction.
+    - endpoints: /wallet/budgets (GET/PUT), /wallet/send, /wallet/adjust,
+      /wallet/teams/*, /wallet/boys/{id}.
+    - set_budget مسموح لـ GENERAL_ADMIN/ABONA/SUPER_ADMIN.
+16.5 Images (app/features/image/):
+    - latest_person_images: newest image per person (content_type image/%).
+    - PersonService يرفق latest_image_id/url/note في get_all/directory/get_by_id.
+    - upload_for_person يخزن على R2 ويرجع ImageOut.
+16.6 Classes:
+    - SchoolClass.sort_order = «رقم الفصل في الكنيسة» (ترتيب بين فصول الكنيسة).
+16.7 Face (app/features/face/): بصمة الوجه للحضور (/face/*).

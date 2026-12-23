@@ -37,9 +37,19 @@ class ReferenceService(BaseService):
     def church_id(self) -> int:
         if is_unrestricted(self.user):
             selected = getattr(self.user, "selected_church_id", None)
-            if selected is None:
-                deny("اختار الكنيسة أولًا.")
-            return int(selected)
+            if selected is not None:
+                return int(selected)
+            # أمين عام/سوبر أدمن بدون كنيسة مختارة: اختر أول كنيسة تلقائيًا.
+            first = self.db.query(SchoolClass.church_id).first()
+            # fall back to the churches table if there are no classes yet
+            if first is None:
+                from app.features.church.models.church import Church
+
+                church = self.db.query(Church).order_by(Church.id).first()
+                if church is None:
+                    deny("لا توجد كنيسة.")
+                return int(church.id)
+            return int(first[0])
         if self.user.church_id is None:
             deny("الحساب غير مرتبط بكنيسة.")
         return int(self.user.church_id)
