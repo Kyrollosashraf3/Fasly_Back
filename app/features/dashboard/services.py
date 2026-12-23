@@ -481,11 +481,14 @@ class DashboardService(BaseService):
                     {a.date for a in scoped_attends if a.date}, reverse=True
                 )
             ],
+            # Both lists are about the *recorded* sessions, not about the date
+            # filter: inside one Friday nobody can be absent twice, and a class
+            # that did not record that very Friday still has its own last one.
             "last_friday": self._last_friday(
-                attends, boys_by_id, boys, classes, last_date
+                scoped_attends, boys_by_id, boys, classes, last_date
             ),
             "frequent_absent": self._frequent_absent(
-                histories, boys_by_id, boys, classes, absent_n, attends
+                histories, boys_by_id, boys, classes, absent_n, scoped_attends
             ),
             "follow": {
                 "period_days": period_days,
