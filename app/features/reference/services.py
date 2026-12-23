@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from fastapi import HTTPException, status
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, joinedload
 
 from app.config.logger import get_logger
@@ -132,6 +132,91 @@ class ReferenceService(BaseService):
             )
         ]
 
+    def _ensure_parent_scope(
+        self,
+        parent: ReferenceFolder | None,
+        class_ids: list[int],
+    ) -> None:
+        """الفولدر الفرعي يختار من فصول أبوه بس."""
+        if parent is None or not class_ids:
+            return
+        folders = folders_for_church(self.db, parent.church_id)
+        allowed = effective_scopes(folders).get(parent.id) or set()
+        # مجموعة فاضية = الأب لكل الفصول، فمفيش قيد.
+        if allowed and not set(class_ids) <= allowed:
+            deny("اختار فصول الفولدر الأب بس.")
+
+    def search(self, query: str, limit: int = 100) -> dict:
+        """بحث بالاسم في الفولدرات والملفات المرئية للمستخدم.
+
+        يطابق اسم الفولدر واسم الملف والملاحظة (عنوان الملف)، ويرجع بس
+        الفولدرات اللي المستخدم شايفها بنفس قواعد القائمة.
+        """
+        term = (query or "").strip()
+        if not term:
+            return {"folders": [], "files": []}
+        church_id = self.church_id()
+        folders = folders_for_church(self.db, church_id)
+        scopes = effective_scopes(folders)
+        ids = my_class_ids(self.db, self.user)
+        mine = None if ids is None else set(ids)
+        unrestricted = is_unrestricted(self.user)
+        abona = RoleEnum.ABONA in effective_role_enums(self.user)
+        names = self._class_names(church_id)
+        counts = self._file_counts(church_id)
+        visible = [
+            folder
+            for folder in folders
+            if folder_visible(
+                scopes.get(folder.id, set()),
+                mine,
+                unrestricted=unrestricted,
+                abona=abona,
+            )
+        ]
+        by_id = {folder.id: folder for folder in visible}
+        needle = term.casefold()
+        folder_hits = [
+            self._out(folder, scopes=scopes, names=names, counts=counts)
+            for folder in visible
+            if needle in (folder.name or "").casefold()
+        ][:limit]
+        if not by_id:
+            return {"folders": folder_hits, "files": []}
+        like = f"%{term}%"
+        rows = (
+            self.db.query(Image)
+            .options(
+                joinedload(Image.uploader).joinedload(User.person),
+            )
+            .filter(
+                Image.church_id == church_id,
+                Image.reference_folder_id.in_(sorted(by_id)),
+                or_(Image.file_name.ilike(like), Image.note.ilike(like)),
+            )
+            .order_by(Image.created_at.desc(), Image.id.desc())
+            .limit(limit)
+            .all()
+        )
+        files = [
+            {
+                "id": str(row.id),
+                "folder_id": row.reference_folder_id,
+                "folder_name": by_id[row.reference_folder_id].name,
+                "file_name": row.file_name,
+                "note": row.note,
+                "content_type": row.content_type,
+                "file_size": row.file_size,
+                "image_url": row.image_url,
+                "storage_key": row.storage_key,
+                "is_image": (row.content_type or "").startswith("image/"),
+                "uploader_name": row.uploader_name,
+                "created_at": row.created_at,
+            }
+            for row in rows
+        ]
+        return {"folders": folder_hits, "files": files}
+
     def create_folder(self, data: FolderCreate) -> dict:
         ensure_reference_writer(self.user)
         church_id = self.church_id()
@@ -151,6 +236,7 @@ class ReferenceService(BaseService):
             data.class_ids,
             allow_empty=parent is not None,
         )
+        self._ensure_parent_scope(parent, class_ids)
         folder = ReferenceFolder(
             church_id=church_id,
             parent_id=data.parent_id,
@@ -178,6 +264,12 @@ class ReferenceService(BaseService):
                 data.class_ids,
                 allow_empty=folder.parent_id is not None,
             )
+            parent = (
+                self.db.get(ReferenceFolder, folder.parent_id)
+                if folder.parent_id is not None
+                else None
+            )
+            self._ensure_parent_scope(parent, class_ids)
             self.db.query(ReferenceFolderClass).filter(
                 ReferenceFolderClass.folder_id == folder.id
             ).delete(synchronize_session=False)

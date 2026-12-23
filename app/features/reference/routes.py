@@ -24,6 +24,17 @@ def list_folders(
     return ReferenceService(db, current_user).list_folders()
 
 
+@router.get("/search")
+def search_folders(
+    q: str = "",
+    limit: int = 100,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """بحث بالاسم في الفولدرات والملفات (اسم الفولدر أو الملف أو العنوان)."""
+    return ReferenceService(db, current_user).search(q, limit=max(1, min(limit, 200)))
+
+
 @router.post(
     "", response_model=ReferenceFolderOut, status_code=status.HTTP_201_CREATED
 )

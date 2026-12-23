@@ -7,7 +7,6 @@ from sqlalchemy import (
     Date,
     DateTime,
     Float,
-    Index,
     Integer,
     String,
     Text,
@@ -37,9 +36,6 @@ class Plan(Base):
     """
 
     __tablename__ = TABLE
-    __table_args__ = (
-        Index("ix_plans_billing_period", "billing_period"),
-    )
 
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(120), nullable=False, index=True)

@@ -46,6 +46,25 @@ def year_bounds(today: date | None = None) -> tuple[date, date]:
     return date(start, 9, 1), date(start + 1, 8, 31)
 
 
+def academic_year_bounds(name: str) -> tuple[date, date]:
+    """Map a class academic year (``2027/2028``) to its start / end dates."""
+    import re
+
+    found = re.findall(r"\d{2,4}", name or "")
+    try:
+        start = int(found[0])
+        end = int(found[1])
+        if start < 100:
+            start += 2000
+        if end < 100:
+            end += 2000
+        if end <= start:
+            end = start + 1
+        return date(start, 9, 1), date(end, 8, 31)
+    except (IndexError, ValueError):
+        return year_bounds()
+
+
 def ensure_current_service_year(db, church_id: int) -> ServiceYear:
     """Return the church's current service year, creating it when missing."""
     year = (
@@ -115,9 +134,44 @@ class ServiceYearService(BaseService):
             return
         deny("إدارة السنة الخدمية متاحة لأبونا أو مالك المنصة.")
 
+    def _sync_class_years(self, church_id: int) -> None:
+        """Turn every class academic year into a service year when missing.
+
+        A class can be created with ``2027/2028`` before anyone adds that
+        service year, so the promotion dropdowns never show the new year.
+        """
+        names = {
+            (name or "").strip()
+            for (name,) in self.db.query(SchoolClass.academic_year)
+            .filter(SchoolClass.church_id == church_id)
+            .distinct()
+        }
+        names.discard("")
+        if not names:
+            return
+        existing = {
+            name
+            for (name,) in self.db.query(ServiceYear.name).filter(
+                ServiceYear.church_id == church_id
+            )
+        }
+        for name in sorted(names - existing):
+            starts_on, ends_on = academic_year_bounds(name)
+            self.db.add(
+                ServiceYear(
+                    church_id=church_id,
+                    name=name,
+                    starts_on=starts_on,
+                    ends_on=ends_on,
+                    is_current=False,
+                )
+            )
+        self.db.flush()
+
     def list(self) -> list[ServiceYear]:
         church_id = self._church_id()
         ensure_current_service_year(self.db, church_id)
+        self._sync_class_years(church_id)
         self.db.commit()
         return (
             self.db.query(ServiceYear)

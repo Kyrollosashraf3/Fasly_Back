@@ -2,7 +2,7 @@
 
 from datetime import date
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, inspect as sa_inspect, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import declarative_base, sessionmaker
 
@@ -877,33 +877,41 @@ def _ensure_wallet_schema() -> None:
     logger.info("wallet / subscription payment_type schema ready")
 
 
-def _ensure_saas_schema() -> None:
-    """Give older ``churches`` the SaaS package columns.
+def _ensure_saas_schema(bind=None) -> None:
+    """Give older ``churches`` the SaaS package columns on every boot.
 
     ``create_all`` adds the new ``plans`` table but never a missing column, so
     an existing database would answer every church read with
-    ``UndefinedColumn: churches.plan_id``. Idempotent: a no-op after the first
-    boot.
+    ``UndefinedColumn: churches.plan_id``. This runs from ``create_tables`` (the
+    lifespan), so a normal Run fixes the schema with no manual SQL. It reads the
+    live columns first, therefore it is idempotent and works on any dialect.
     """
-    if engine.dialect.name != "postgresql":
+    target = bind or engine
+    inspector = sa_inspect(target)
+    if "churches" not in inspector.get_table_names():
         return
-    with engine.begin() as conn:
-        conn.execute(
-            text(
-                "ALTER TABLE churches ADD COLUMN IF NOT EXISTS plan_id INTEGER "
-                "REFERENCES plans(id) ON DELETE SET NULL"
+    columns = {column["name"] for column in inspector.get_columns("churches")}
+    is_postgres = target.dialect.name == "postgresql"
+    with target.begin() as conn:
+        if "plan_id" not in columns:
+            conn.execute(
+                text(
+                    "ALTER TABLE churches ADD COLUMN plan_id INTEGER"
+                    + (
+                        " REFERENCES plans(id) ON DELETE SET NULL"
+                        if is_postgres
+                        else ""
+                    )
+                )
             )
-        )
+        if "plan_started_at" not in columns:
+            conn.execute(
+                text("ALTER TABLE churches ADD COLUMN plan_started_at DATE")
+            )
         conn.execute(
             text(
                 "CREATE INDEX IF NOT EXISTS ix_churches_plan_id "
                 "ON churches (plan_id)"
-            )
-        )
-        conn.execute(
-            text(
-                "ALTER TABLE churches ADD COLUMN IF NOT EXISTS "
-                "plan_started_at DATE"
             )
         )
     logger.info("SaaS plan columns ready on churches")
