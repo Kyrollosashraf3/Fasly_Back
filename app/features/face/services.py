@@ -26,7 +26,13 @@ from app.features.face.engine import (
     embedding_from_bytes,
 )
 from app.features.face.models.face import PersonFace
-from app.features.face.schemas import FaceMatchOut, FaceStatusOut
+from app.features.face.schemas import (
+    FaceMatchOut,
+    FaceRegisterFromPhotosOut,
+    FaceStatusOut,
+)
+from app.features.image.models.image import Image
+from app.core.storage.object_storage import get_storage_backend
 from app.features.person.models.person import Person
 from app.features.role.models.role import Role
 from app.features.school_class.models.school_class import SchoolClass
@@ -130,6 +136,101 @@ class FaceService:
             full_name=person.full_name,
             has_face=True,
             updated_at=row.updated_at,
+        )
+
+    def register_from_photos(self, class_id: int) -> FaceRegisterFromPhotosOut:
+        """Process each class boy's uploaded photos and store his face embedding."""
+        klass = self._class(class_id)
+        rows = (
+            self.db.query(UserAssignment, Person, PersonFace)
+            .join(Person, Person.id == UserAssignment.person_id)
+            .join(Role, Role.id == UserAssignment.role_id)
+            .outerjoin(
+                PersonFace,
+                (PersonFace.person_id == Person.id)
+                & (PersonFace.church_id == UserAssignment.church_id),
+            )
+            .filter(
+                UserAssignment.class_id == klass.id,
+                UserAssignment.church_id == klass.church_id,
+                UserAssignment.is_active.is_(True),
+                Role.name == "BOY",
+            )
+            .order_by(Person.full_name, UserAssignment.id)
+            .all()
+        )
+        storage = get_storage_backend()
+        registered = 0
+        no_photo = 0
+        failed = 0
+        now = datetime.now(timezone.utc)
+        for _assignment, person, face in rows:
+            images = (
+                self.db.query(Image)
+                .filter(
+                    Image.person_id == person.id,
+                    Image.content_type.like("image/%"),
+                )
+                .order_by(Image.created_at.desc(), Image.id.desc())
+                .all()
+            )
+            if not images:
+                no_photo += 1
+                continue
+            vector = None
+            for image in images:
+                try:
+                    result = storage.download(image.storage_key)
+                except Exception:
+                    continue
+                if not result:
+                    continue
+                data, _content_type = result
+                try:
+                    vector = _embed(data)
+                    break
+                except HTTPException as exc:
+                    if exc.status_code == status.HTTP_503_SERVICE_UNAVAILABLE:
+                        raise
+                    continue
+            if vector is None:
+                failed += 1
+                continue
+            payload = json.dumps(vector)
+            if face is None:
+                self.db.add(
+                    PersonFace(
+                        church_id=person.church_id,
+                        person_id=person.id,
+                        embedding=payload,
+                        embedding_dim=len(vector),
+                        model_name=MODEL_NAME,
+                        created_by=self.user.id,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+            else:
+                face.embedding = payload
+                face.embedding_dim = len(vector)
+                face.model_name = MODEL_NAME
+                face.created_by = self.user.id
+                face.updated_at = now
+            registered += 1
+        commit(self.db, f"face register from photos class_id={klass.id}")
+        logger.info(
+            "Face register from photos class_id=%s registered=%s no_photo=%s failed=%s",
+            klass.id,
+            registered,
+            no_photo,
+            failed,
+        )
+        return FaceRegisterFromPhotosOut(
+            total=len(rows),
+            registered=registered,
+            no_photo=no_photo,
+            failed=failed,
+            rows=self.class_status(klass.id),
         )
 
     def remove(self, person_id: int) -> None:

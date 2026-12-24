@@ -11,7 +11,11 @@ from sqlalchemy.orm import Session
 
 from app.core.auth.deps import get_current_user
 from app.db.database import get_db
-from app.features.face.schemas import FaceMatchOut, FaceStatusOut
+from app.features.face.schemas import (
+    FaceMatchOut,
+    FaceRegisterFromPhotosOut,
+    FaceStatusOut,
+)
 from app.features.face.services import FaceService
 from app.features.user.models.user import User
 
@@ -36,6 +40,18 @@ async def match_class_face(
 ):
     data = await file.read()
     return FaceService(db, current_user).match(class_id, data)
+
+
+@router.post(
+    "/class/{class_id}/register-from-photos",
+    response_model=FaceRegisterFromPhotosOut,
+)
+def register_class_faces_from_photos(
+    class_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return FaceService(db, current_user).register_from_photos(class_id)
 
 
 @router.post("/persons/{person_id}", response_model=FaceStatusOut)

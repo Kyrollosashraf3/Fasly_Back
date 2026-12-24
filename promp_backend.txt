@@ -401,3 +401,9 @@ npm run build
 16.6 Classes:
     - SchoolClass.sort_order = «رقم الفصل في الكنيسة» (ترتيب بين فصول الكنيسة).
 16.7 Face (app/features/face/): بصمة الوجه للحضور (/face/*).
+16.8 Face attendance extras:
+    - POST /face/class/{class_id}/register-from-photos: يقرأ صور كل ولد المرفوعة
+      (images.person_id + content_type image/%) من التخزين، يستخرج embedding لكل وجه
+      ويحفظه في person_faces، ويرجع {total, registered, no_photo, failed, rows}.
+    - POST /face/class/{class_id}/match يرجع أفضل ولد مطابق؛ الحضور نفسه يتسجل من
+      /attendance/bulk بعد تأكيد المستخدم.

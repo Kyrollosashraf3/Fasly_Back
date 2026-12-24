@@ -13,6 +13,16 @@ class FaceStatusOut(BaseModel):
     updated_at: datetime | None = None
 
 
+class FaceRegisterFromPhotosOut(BaseModel):
+    """Summary of registering class faces from the boys' uploaded photos."""
+
+    total: int
+    registered: int
+    no_photo: int
+    failed: int
+    rows: list[FaceStatusOut] = []
+
+
 class FaceMatchOut(BaseModel):
     """Result of matching one captured face against the class."""
 
