@@ -407,3 +407,7 @@ npm run build
       ويحفظه في person_faces، ويرجع {total, registered, no_photo, failed, rows}.
     - POST /face/class/{class_id}/match يرجع أفضل ولد مطابق؛ الحضور نفسه يتسجل من
       /attendance/bulk بعد تأكيد المستخدم.
+    - المكتبات المطلوبة في requirements.txt: numpy, onnxruntime, onnx, opencv-python-headless,
+      scikit-image, scipy, pillow, insightface. أي واحدة ناقصة => 503 ورسالة فيها اسم
+      الخطأ الحقيقي (engine.py بيسجل الـ traceback في اللوج).
+    - الموديل buffalo_sc بيتحمّل أول مرة في ~/.insightface/models (FACE_MODEL_NAME يغيّره).

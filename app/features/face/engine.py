@@ -11,6 +11,10 @@ from __future__ import annotations
 import os
 import threading
 
+from app.config.logger import get_logger
+
+logger = get_logger(__name__)
+
 MODEL_NAME = os.getenv("FACE_MODEL_NAME", "buffalo_sc")
 DET_SIZE = int(os.getenv("FACE_DET_SIZE", "640"))
 MATCH_THRESHOLD = float(os.getenv("FACE_MATCH_THRESHOLD", "0.5"))
@@ -38,12 +42,21 @@ def _load():
             import onnxruntime  # noqa: F401
             from insightface.app import FaceAnalysis
         except Exception as exc:  # pragma: no cover - depends on server env
+            logger.error("Face engine import failed: %r", exc)
             raise FaceEngineUnavailable(
                 "مكتبات التعرف على الوجه غير مثبتة على السيرفر. "
-                "شغّل: pip install -r requirements.txt"
+                "شغّل: pip install -r requirements.txt "
+                f"({type(exc).__name__}: {exc})"
             ) from exc
-        app = FaceAnalysis(name=MODEL_NAME, providers=["CPUExecutionProvider"])
-        app.prepare(ctx_id=-1, det_size=(DET_SIZE, DET_SIZE))
+        try:
+            app = FaceAnalysis(name=MODEL_NAME, providers=["CPUExecutionProvider"])
+            app.prepare(ctx_id=-1, det_size=(DET_SIZE, DET_SIZE))
+        except Exception as exc:  # pragma: no cover - model download / onnx
+            logger.error("Face model %s load failed: %r", MODEL_NAME, exc)
+            raise FaceEngineUnavailable(
+                f"مقدرناش نحمّل موديل الوجه ({MODEL_NAME}) على السيرفر. "
+                f"({type(exc).__name__}: {exc})"
+            ) from exc
         _app = app
         return _app
 
@@ -56,9 +69,11 @@ def embedding_from_bytes(data: bytes) -> list[float]:
         import cv2
         import numpy as np
     except Exception as exc:  # pragma: no cover
+        logger.error("Face engine import failed: %r", exc)
         raise FaceEngineUnavailable(
             "مكتبات التعرف على الوجه غير مثبتة على السيرفر. "
-            "شغّل: pip install -r requirements.txt"
+            "شغّل: pip install -r requirements.txt "
+            f"({type(exc).__name__}: {exc})"
         ) from exc
 
     buffer = np.frombuffer(data, dtype=np.uint8)

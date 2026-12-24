@@ -26,8 +26,14 @@ boto3
 pywebpush
 
 # face recognition (بصمة الوجه) - InsightFace ArcFace on CPU
+# insightface does not declare its real imports, so list them here too:
+# skimage (scikit-image), scipy, pillow and onnx are needed at import time.
 numpy
 onnxruntime
+onnx
 opencv-python-headless
+scikit-image
+scipy
+pillow
 insightface
 
