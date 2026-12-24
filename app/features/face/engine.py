@@ -44,7 +44,8 @@ def _load():
         except Exception as exc:  # pragma: no cover - depends on server env
             logger.error("Face engine import failed: %r", exc)
             raise FaceEngineUnavailable(
-                "مكتبات التعرف على الوجه غير مثبتة على السيرفر. "
+                "مكتبات التعرف على الوجه غير مهيأة على السيرفر "
+                "(تأكد من استخدام opencv-python-headless بدل opencv-python). "
                 "شغّل: pip install -r requirements.txt "
                 f"({type(exc).__name__}: {exc})"
             ) from exc

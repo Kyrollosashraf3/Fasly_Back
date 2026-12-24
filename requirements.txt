@@ -28,6 +28,9 @@ pywebpush
 # face recognition (بصمة الوجه) - InsightFace ArcFace on CPU
 # insightface does not declare its real imports, so list them here too:
 # skimage (scikit-image), scipy, pillow and onnx are needed at import time.
+# insightface also pulls the GUI opencv-python wheel (needs libxcb.so.1 on
+# Linux); nixpacks.toml removes it and forces opencv-python-headless after
+# install so "import cv2" works on a headless server.
 numpy
 onnxruntime
 onnx

@@ -411,6 +411,7 @@ npm run build
       scikit-image, scipy, pillow, insightface. أي واحدة ناقصة => 503 ورسالة فيها اسم
       الخطأ الحقيقي (engine.py بيسجل الـ traceback في اللوج).
     - الموديل buffalo_sc بيتحمّل أول مرة في ~/.insightface/models (FACE_MODEL_NAME يغيّره).
-    - nixpacks.toml بيضيف مكتبات النظام اللازمة على Linux (libgl1, libglib2.0-0,
-      libxcb1, libsm6, libxext6, libgomp1) لأن opencv-python اللي insightface بيسحبه
-      محتاج libxcb.so.1، وبعدها cv2 بيتستورد عادي.
+    - nixpacks.toml بيشيل opencv-python (الـ GUI اللي insightface بيسحبه ويحتاج
+      libxcb.so.1 على Linux) وبيثبّت opencv-python-headless مكانه بعد التثبيت،
+      plus بيضيف مكتبات النظام الاحتياطية (libgl1, libglib2.0-0, libxcb1,
+      libsm6, libxext6, libgomp1) عشان cv2 يتستورد عادي على السيرفر.
