@@ -1,0 +1,14 @@
+# System libraries for OpenCV / InsightFace / onnxruntime on Linux (Railway).
+# opencv-python (pulled by insightface) needs libxcb, libGL and libglib, and
+# onnxruntime needs libgomp. Without them "import cv2" fails with
+# "libxcb.so.1: cannot open shared object file".
+[phases.setup]
+aptPkgs = [
+  "...",
+  "libgl1",
+  "libglib2.0-0",
+  "libxcb1",
+  "libsm6",
+  "libxext6",
+  "libgomp1",
+]
