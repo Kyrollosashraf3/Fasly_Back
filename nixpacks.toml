@@ -1,22 +1,12 @@
-# System libraries for OpenCV / InsightFace / onnxruntime on Linux (Railway).
-# insightface pulls the GUI opencv-python wheel, whose "import cv2" needs
-# libxcb.so.1 / libGL. We remove that wheel after install and force the
-# headless wheel instead (no X11 libraries needed); the apt packages below
-# stay as a fallback for any remaining native dependency (e.g. libgomp1).
+# OpenCV headless needs no X11 libraries; keep only glib + OpenMP as a fallback.
 [phases.setup]
 aptPkgs = [
   "...",
-  "libgl1",
   "libglib2.0-0",
-  "libxcb1",
-  "libsm6",
-  "libxext6",
   "libgomp1",
 ]
 
 [phases.install]
 cmds = [
   "pip install -r requirements.txt",
-  "pip uninstall -y opencv-python",
-  "pip install --force-reinstall --no-deps opencv-python-headless",
 ]

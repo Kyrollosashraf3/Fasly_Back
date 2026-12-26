@@ -268,7 +268,8 @@ class FaceService:
             .outerjoin(
                 PersonFace,
                 (PersonFace.person_id == Person.id)
-                & (PersonFace.church_id == UserAssignment.church_id),
+                & (PersonFace.church_id == UserAssignment.church_id)
+                & (PersonFace.model_name == MODEL_NAME),
             )
             .filter(
                 UserAssignment.class_id == klass.id,
@@ -314,7 +315,8 @@ class FaceService:
             .join(
                 PersonFace,
                 (PersonFace.person_id == Person.id)
-                & (PersonFace.church_id == UserAssignment.church_id),
+                & (PersonFace.church_id == UserAssignment.church_id)
+                & (PersonFace.model_name == MODEL_NAME),
             )
             .filter(
                 UserAssignment.class_id == klass.id,
