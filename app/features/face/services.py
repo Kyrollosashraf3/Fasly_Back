@@ -138,6 +138,73 @@ class FaceService:
             updated_at=row.updated_at,
         )
 
+    def register_from_latest_photo(self, person_id: int) -> FaceStatusOut:
+        """Register / refresh a person's face from his newest uploaded photo.
+
+        Any old embedding is removed first, then the face is extracted again
+        from the latest photo only. If the new photo has no usable face the
+        old embedding stays untouched and the caller gets a clear error.
+        """
+        person = self._person(person_id)
+        image = (
+            self.db.query(Image)
+            .filter(
+                Image.person_id == person.id,
+                Image.content_type.like("image/%"),
+            )
+            .order_by(Image.created_at.desc(), Image.id.desc())
+            .first()
+        )
+        if image is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="مفيش صور مرفوعة للشخص ده. ارفع صورة واضحة للوجه الأول.",
+            )
+        storage = get_storage_backend()
+        try:
+            result = storage.download(image.storage_key)
+        except Exception:
+            result = None
+        if not result:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="آخر صورة مش موجودة في التخزين. ارفع صورة جديدة.",
+            )
+        data, _content_type = result
+        self._validate(data)
+        vector = _embed(data)
+
+        # Start over: drop the old face embedding, then store the fresh one.
+        self.db.query(PersonFace).filter(
+            PersonFace.person_id == person.id
+        ).delete(synchronize_session=False)
+        self.db.flush()
+        now = datetime.now(timezone.utc)
+        row = PersonFace(
+            church_id=person.church_id,
+            person_id=person.id,
+            embedding=json.dumps(vector),
+            embedding_dim=len(vector),
+            model_name=MODEL_NAME,
+            created_by=self.user.id,
+            created_at=now,
+            updated_at=now,
+        )
+        self.db.add(row)
+        commit(self.db, f"face register from latest photo person_id={person.id}")
+        logger.info(
+            "Face registered from latest photo person_id=%s image_id=%s",
+            person.id,
+            image.id,
+        )
+        return FaceStatusOut(
+            assignment_id=self._boy_assignment_id(person.id, None),
+            person_id=person.id,
+            full_name=person.full_name,
+            has_face=True,
+            updated_at=row.updated_at,
+        )
+
     def register_from_photos(self, class_id: int) -> FaceRegisterFromPhotosOut:
         """Process each class boy's uploaded photos and store his face embedding."""
         klass = self._class(class_id)

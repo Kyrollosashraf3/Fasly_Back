@@ -3,6 +3,8 @@
   GET    /face/class/{class_id}                class boys + face status
   POST   /face/class/{class_id}/match          match one captured face -> boy
   POST   /face/persons/{person_id}             register / replace a face
+  POST   /face/persons/{person_id}/register-from-latest-photo
+                                               register / refresh from the newest photo
   DELETE /face/persons/{person_id}             remove a registered face
 """
 
@@ -63,6 +65,18 @@ async def register_person_face(
 ):
     data = await file.read()
     return FaceService(db, current_user).register(person_id, data)
+
+
+@router.post(
+    "/persons/{person_id}/register-from-latest-photo",
+    response_model=FaceStatusOut,
+)
+def register_person_face_from_latest_photo(
+    person_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return FaceService(db, current_user).register_from_latest_photo(person_id)
 
 
 @router.delete("/persons/{person_id}", status_code=status.HTTP_204_NO_CONTENT)
