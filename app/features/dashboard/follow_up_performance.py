@@ -28,7 +28,7 @@ from datetime import date, timedelta
 from fastapi import HTTPException
 from sqlalchemy.orm import joinedload
 
-from app.features.dashboard.services import _season_start
+from app.features.dashboard.services import _season_start, current_year_class_ids
 from app.core.data.base import BaseService
 from app.core.data.common import (
     SERVANT_ASSIGNMENT_ROLES,
@@ -132,7 +132,7 @@ class FollowUpPerformanceService(BaseService):
         if class_id is not None:
             self.ensure_class(class_id)
             return [class_id]
-        return [row.id for row in self._classes()]
+        return current_year_class_ids(self.db, self.user, self._classes())
 
     def _class_labels(self) -> dict[int, str]:
         return {row.id: row.name for row in self._classes()}

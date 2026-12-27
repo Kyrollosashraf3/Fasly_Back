@@ -131,6 +131,34 @@ class _Member:
         return _age(self.birth_date)
 
 
+def current_year_class_ids(db, user, rows) -> list[int]:
+    """Class ids that belong to the effective current academic year.
+
+    Every class filter in the app lists the current year's classes only, so a
+    page with no class selected must scope itself to the same year: the one
+    pinned by the admin, else the year of the latest attendance, else newest.
+    Church-wide logins with no class in that year fall back to all their classes.
+    """
+    from app.features.school_class.services import ClassService
+
+    rows = list(rows)
+    ids = [row.id for row in rows]
+    if not ids:
+        return []
+    try:
+        current = (ClassService(db, user).years().current_year or "").strip()
+    except HTTPException:
+        current = ""
+    if not current:
+        return ids
+    in_year = [
+        row.id
+        for row in rows
+        if str(getattr(row, "academic_year", "") or "").strip() == current
+    ]
+    return in_year or ids
+
+
 def _season_start() -> date:
     """First Friday of the church service year.
 
@@ -269,7 +297,7 @@ class DashboardService(BaseService):
         if class_id is not None:
             self.ensure_class(class_id)
             return [class_id]
-        return [row.id for row in self._classes()]
+        return current_year_class_ids(self.db, self.user, self._classes())
 
     def _classes(self):
         """The class catalogue this login may see.
