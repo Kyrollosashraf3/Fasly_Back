@@ -82,6 +82,19 @@ class SchoolClassUpdate(BaseModel):
         return normalise_class_name(value)
 
 
+class ClassCurrentYearUpdate(BaseModel):
+    """Super admin picks the current academic year for the whole app."""
+
+    academic_year: str = Field(..., min_length=4, max_length=20)
+
+
+class ClassYearsOut(BaseModel):
+    """Available academic years + which one is the effective current year."""
+
+    years: list[str] = []
+    current_year: str | None = None
+
+
 class SchoolClassResponse(ORMResponse):
     id: int
     church_id: int | None = None

@@ -8,6 +8,8 @@ from app.features.school_class.services import ClassService
 from app.db.database import get_db
 from app.features.user.models.user import User
 from app.features.school_class.schemas.school_class import (
+    ClassCurrentYearUpdate,
+    ClassYearsOut,
     SchoolClassCreate,
     SchoolClassResponse,
     SchoolClassUpdate,
@@ -31,6 +33,24 @@ def create_class(
     current_user: User = Depends(get_current_user),
 ):
     return ClassService(db, current_user).create(data)
+
+
+@router.get("/years", response_model=ClassYearsOut)
+def list_class_years(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Available academic years + the default (current) year for the classes page."""
+    return ClassService(db, current_user).years()
+
+
+@router.put("/current-year", response_model=ClassYearsOut)
+def set_class_current_year(
+    data: ClassCurrentYearUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return ClassService(db, current_user).set_current_year(data.academic_year)
 
 
 @router.get("/{class_id}", response_model=SchoolClassResponse)

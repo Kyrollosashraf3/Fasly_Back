@@ -1,6 +1,8 @@
 """Class catalogue (الفصول) - the anchor every permission scope resolves to."""
 from __future__ import annotations
 
+import re
+
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Query
 
@@ -9,14 +11,38 @@ from app.core.data.common import (
     CLASS_KEEPERS,
     apply_update,
     commit,
+    default_church_id,
+    deny,
     ensure_roles,
+    is_unrestricted,
     my_class_ids,
     normalise_name,
+    scope_attendance,
     scope_church,
 )
+from app.features.attendance.models.attend import Attend
+from app.features.promotion.models import ServiceYear
+from app.features.promotion.services import academic_year_bounds
 from app.features.user_assignment.models.user_assignment import UserAssignment
 from app.features.school_class.models.school_class import SchoolClass
-from app.features.school_class.schemas.school_class import SchoolClassCreate, SchoolClassUpdate
+from app.features.school_class.schemas.school_class import (
+    ClassYearsOut,
+    SchoolClassCreate,
+    SchoolClassUpdate,
+)
+
+
+def _next_year_label(name: str) -> str | None:
+    """Next label after ``name`` (``2026/2027`` -> ``2027/2028``, ``1473`` -> ``1474``)."""
+    parts = re.findall(r"\d+", name or "")
+    if len(parts) >= 2:
+        start, end = int(parts[0]), int(parts[1])
+        if end <= start:
+            return None
+        return f"{str(start + 1).zfill(len(parts[0]))}/{str(end + 1).zfill(len(parts[1]))}"
+    if len(parts) == 1 and len(parts[0]) >= 4:
+        return str(int(parts[0]) + 1).zfill(len(parts[0]))
+    return None
 
 
 class ClassService(BaseService):
@@ -123,6 +149,105 @@ class ClassService(BaseService):
         ).update({SchoolClass.next_class_id: None}, synchronize_session=False)
         self.db.delete(school_class)
         commit(self.db, f"Class delete id={class_id}")
+
+    def years(self) -> ClassYearsOut:
+        """Academic years available in the app + the effective current year.
+
+        The current year is, in order: the year a super admin pinned as
+        current, the academic year of the newest attendance record's class,
+        then the newest class year.
+        """
+        class_years = {
+            (row[0] or "").strip()
+            for row in self.query().with_entities(SchoolClass.academic_year).all()
+        }
+        service_query = scope_church(self.db.query(ServiceYear), ServiceYear, self.user)
+        service_rows = service_query.order_by(ServiceYear.is_current.desc(), ServiceYear.id.desc()).all()
+        names = {y for y in class_years if y}
+        for row in service_rows:
+            if row.name and row.name.strip():
+                names.add(row.name.strip())
+        ordered = sorted(names, reverse=True)
+        if ordered:
+            upcoming = _next_year_label(ordered[0])
+            if upcoming and upcoming not in names:
+                ordered.insert(0, upcoming)
+
+        pinned = next(
+            (
+                row.name.strip()
+                for row in service_rows
+                if row.is_current and row.name and row.name.strip() in class_years
+            ),
+            None,
+        )
+        latest = (
+            scope_attendance(
+                self.db,
+                self.db.query(SchoolClass.academic_year).join(
+                    Attend,
+                    (Attend.class_id == SchoolClass.id)
+                    & (Attend.church_id == SchoolClass.church_id),
+                ),
+                self.user,
+            )
+            .filter(SchoolClass.academic_year.isnot(None))
+            .order_by(Attend.created_at.desc(), Attend.id.desc())
+            .first()
+        )
+        latest_year = (latest[0] or "").strip() if latest else ""
+        current = pinned or (latest_year if latest_year in class_years else "")
+        if not current and ordered:
+            current = ordered[0]
+        return ClassYearsOut(years=ordered, current_year=current or None)
+
+    def set_current_year(self, academic_year: str) -> ClassYearsOut:
+        """Super admin pins the current academic year (persisted as service year)."""
+        if not is_unrestricted(self.user):
+            deny("اختيار السنة الحالية متاح لمالك المنصة فقط.")
+        name = (academic_year or "").strip()
+        if not name:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="اختار السنة الدراسية.",
+            )
+        selected = getattr(self.user, "selected_church_id", None)
+        if selected is not None:
+            church_id = int(selected)
+        else:
+            row = (
+                self.db.query(SchoolClass.church_id)
+                .filter(SchoolClass.academic_year == name)
+                .first()
+                or self.db.query(ServiceYear.church_id)
+                .filter(ServiceYear.name == name)
+                .first()
+            )
+            church_id = int(row[0]) if row else default_church_id(self.db)
+        year = (
+            self.db.query(ServiceYear)
+            .filter(ServiceYear.church_id == church_id, ServiceYear.name == name)
+            .first()
+        )
+        if year is None:
+            starts_on, ends_on = academic_year_bounds(name)
+            year = ServiceYear(
+                church_id=church_id,
+                name=name,
+                starts_on=starts_on,
+                ends_on=ends_on,
+                is_current=False,
+            )
+            self.db.add(year)
+            self.db.flush()
+        self.db.query(ServiceYear).filter(
+            ServiceYear.church_id == church_id,
+            ServiceYear.id != year.id,
+            ServiceYear.is_current.is_(True),
+        ).update({ServiceYear.is_current: False}, synchronize_session=False)
+        year.is_current = True
+        commit(self.db, f"Class set current year name={name}")
+        return self.years()
 
     def label_lookup(self) -> dict[str, int]:
         """Normalized class label -> id, so a spreadsheet's ``class_name``
