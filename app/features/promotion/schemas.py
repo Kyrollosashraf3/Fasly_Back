@@ -35,6 +35,8 @@ class PromotionPreviewRequest(BaseModel):
     church_id: int | None = None
     from_year_id: int | None = None
     to_year_id: int | None = None
+    from_class_id: int | None = None
+    to_class_id: int | None = None
 
 
 class PromotionPreviewItem(BaseModel):

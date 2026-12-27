@@ -80,6 +80,23 @@ def close_servants(
     return PromotionService(db, current_user).close_servants(data)
 
 
+@promotions_router.get("/past-years")
+def list_past_years(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return PromotionService(db, current_user).past_years()
+
+
+@promotions_router.get("/past-years/{year_id}")
+def past_year_detail(
+    year_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return PromotionService(db, current_user).past_year_detail(year_id)
+
+
 @promotions_router.get("/batches", response_model=list[PromotionBatchOut])
 def list_batches(
     church_id: int | None = None,
