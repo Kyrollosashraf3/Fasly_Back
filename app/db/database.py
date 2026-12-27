@@ -662,6 +662,18 @@ def _ensure_progression_schema() -> None:
             )
         )
 
+        # 5b) Backfill inactive (historical) assignments from their class year.
+        conn.execute(
+            text(
+                "UPDATE user_assigns AS a SET service_year_id = sy.id "
+                "FROM school_classes AS c, service_years AS sy "
+                "WHERE a.service_year_id IS NULL AND NOT a.is_active "
+                "AND a.class_id = c.id "
+                "AND sy.church_id = a.church_id "
+                "AND (sy.name = c.academic_year)"
+            )
+        )
+
         # 6) Unique active assignment index (history rows stay free).
         conn.execute(
             text("DROP INDEX IF EXISTS uq_user_assigns_person_role_class")

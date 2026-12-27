@@ -362,7 +362,7 @@ class PromotionService(BaseService):
         if is_unrestricted(self.user):
             return None
         roles = {a.role.name for a in getattr(self.user, "active_assignments", [])}
-        if "ABONA" in roles:
+        if roles & {"ABONA", "GENERAL_ADMIN"}:
             return None
         return set(self.user.managed_class_ids or [])
 
@@ -631,6 +631,8 @@ class PromotionService(BaseService):
                     continue
 
                 if decision.action in ("close", "year_closed"):
+                    if assignment.service_year_id is None and from_year is not None:
+                        assignment.service_year_id = from_year.id
                     assignment.is_active = False
                     assignment.ended_at = today
                     assignment.end_reason = (
@@ -714,6 +716,8 @@ class PromotionService(BaseService):
                     end_reason = "promoted" if decision.action == "promote" else "moved"
                 else:
                     end_reason = "promoted"
+                if assignment.service_year_id is None and from_year is not None:
+                    assignment.service_year_id = from_year.id
                 assignment.is_active = False
                 assignment.ended_at = today
                 assignment.end_reason = end_reason
