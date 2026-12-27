@@ -57,6 +57,7 @@ from app.features.role.models.role import Role
 from app.features.school_class.models.school_class import SchoolClass
 from app.features.task.models.task import Task
 from app.features.task_value.models.task_value import TaskValue
+from app.features.trip_attendance.models.trip_attendance import TripAttendance
 from app.features.teacher_check.models.teacher_check import TeacherCheck
 from app.features.user_assignment.models.user_assignment import UserAssignment
 from app.models.enums import GenderEnum, RoleEnum
@@ -1535,6 +1536,8 @@ class DashboardService(BaseService):
             "season": season,
             "session_dates": sorted(d.isoformat() for d in session_dates),
             "followups": self._boy_followups(assignment.person_id),
+            "tasks": self._boy_tasks(assignment.person_id),
+            "trips": self._boy_trips(assignment.person_id),
         }
 
     @staticmethod
@@ -1589,6 +1592,59 @@ class DashboardService(BaseService):
             "percent": _pct(present, total_completed),
             "fridays": fridays,
         }
+
+    def _boy_tasks(self, person_id: int) -> list[dict]:
+        """Competitions this boy recited, across every year and class."""
+        assignment_ids = assignment_ids_for_person(
+            self.db, person_id, role_names=("BOY",)
+        )
+        if not assignment_ids:
+            return []
+        rows = (
+            self.db.query(TaskValue)
+            .options(joinedload(TaskValue.task))
+            .filter(TaskValue.boy_assignment_id.in_(assignment_ids))
+            .order_by(TaskValue.action_date.desc(), TaskValue.id.desc())
+            .all()
+        )
+        return [
+            {
+                "id": row.id,
+                "task_id": row.task_id,
+                "task_name": row.task.task_name if row.task else None,
+                "date": _iso(row.action_date),
+                "value": int(row.task.value) if row.task else 0,
+                "received": bool(row.received),
+            }
+            for row in rows
+        ]
+
+    def _boy_trips(self, person_id: int) -> list[dict]:
+        """Trips this boy attended (attend_flag), across every year."""
+        assignment_ids = assignment_ids_for_person(
+            self.db, person_id, role_names=("BOY",)
+        )
+        if not assignment_ids:
+            return []
+        rows = (
+            self.db.query(TripAttendance)
+            .options(joinedload(TripAttendance.trip))
+            .filter(
+                TripAttendance.boy_assignment_id.in_(assignment_ids),
+                TripAttendance.attend_flag.is_(True),
+            )
+            .order_by(TripAttendance.id.desc())
+            .all()
+        )
+        return [
+            {
+                "id": row.id,
+                "trip_id": row.trip_id,
+                "trip_name": row.trip.name if row.trip else None,
+                "date": _iso(row.trip.created_at) if row.trip else None,
+            }
+            for row in rows
+        ]
 
     def _boy_followups(self, person_id: int) -> list[dict]:
         """Follow-up log for one boy (all his BOY assignments), newest first.

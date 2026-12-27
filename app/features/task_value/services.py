@@ -202,9 +202,18 @@ class TaskValueService(BaseService):
         # لما الولد يسمّع، قيمة المسابقة تنتقل تلقائيًا لمحفظته.
         if task.value and task.value > 0:
             from app.features.promotion.services import ensure_current_service_year
-            from app.features.wallet.services import wallet_credit
+            from app.features.wallet.services import _consume_budget, wallet_credit
 
             year = ensure_current_service_year(self.db, record.church_id)
+            # The reward comes out of the class yearly token balance too.
+            budget_id = _consume_budget(
+                self.db,
+                user=self.user,
+                church_id=record.church_id,
+                class_id=record.class_id,
+                service_year_id=year.id,
+                amount=task.value,
+            )
             wallet_credit(
                 self.db,
                 church_id=record.church_id,
@@ -213,6 +222,7 @@ class TaskValueService(BaseService):
                 kind="task_reward",
                 class_id=record.class_id,
                 service_year_id=year.id,
+                budget_id=budget_id,
                 ref_type="task_value",
                 ref_id=record.id,
                 note=f"مكافأة مسابقة: {task.task_name}",
