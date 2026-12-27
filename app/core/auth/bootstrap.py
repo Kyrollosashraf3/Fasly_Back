@@ -25,9 +25,11 @@ DEFAULT_CLASS_NAMES = CLASS_NAMES[:6]
 
 
 def current_academic_year(today: date | None = None) -> str:
+    """Current service year as a Coptic number (``1743``)."""
     today = today or date.today()
-    start = today.year if today.month >= 9 else today.year - 1
-    return f"{start}/{start + 1}"
+    return str(
+        today.year - 283 if (today.month, today.day) >= (9, 11) else today.year - 284
+    )
 
 
 def ensure_default_classes() -> None:

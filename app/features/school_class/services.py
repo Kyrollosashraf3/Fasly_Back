@@ -22,7 +22,7 @@ from app.core.data.common import (
 )
 from app.features.attendance.models.attend import Attend
 from app.features.promotion.models import ServiceYear
-from app.features.promotion.services import academic_year_bounds
+from app.features.promotion.services import academic_year_bounds, year_key
 from app.features.user_assignment.models.user_assignment import UserAssignment
 from app.features.school_class.models.school_class import SchoolClass
 from app.features.school_class.schemas.school_class import (
@@ -163,21 +163,27 @@ class ClassService(BaseService):
         }
         service_query = scope_church(self.db.query(ServiceYear), ServiceYear, self.user)
         service_rows = service_query.order_by(ServiceYear.is_current.desc(), ServiceYear.id.desc()).all()
+        class_year_by_key = {year_key(y): y for y in class_years if y}
         names = {y for y in class_years if y}
         for row in service_rows:
-            if row.name and row.name.strip():
+            if row.name and row.name.strip() and year_key(row.name) not in class_year_by_key:
                 names.add(row.name.strip())
-        ordered = sorted(names, reverse=True)
+        def _year_sort(label: str):
+            key = year_key(label)
+            return (int(key) if key.isdigit() else 0, label)
+
+        ordered = sorted(names, key=_year_sort, reverse=True)
         if ordered:
-            upcoming = _next_year_label(ordered[0])
-            if upcoming and upcoming not in names:
+            top_key = year_key(ordered[0])
+            upcoming = str(int(top_key) + 1) if top_key.isdigit() else _next_year_label(ordered[0])
+            if upcoming and upcoming not in {year_key(n) for n in names}:
                 ordered.insert(0, upcoming)
 
         pinned = next(
             (
-                row.name.strip()
+                class_year_by_key[year_key(row.name)]
                 for row in service_rows
-                if row.is_current and row.name and row.name.strip() in class_years
+                if row.is_current and row.name and year_key(row.name) in class_year_by_key
             ),
             None,
         )
@@ -196,7 +202,9 @@ class ClassService(BaseService):
             .first()
         )
         latest_year = (latest[0] or "").strip() if latest else ""
-        current = pinned or (latest_year if latest_year in class_years else "")
+        current = pinned or class_year_by_key.get(year_key(latest_year), "")
+        if not current and class_years:
+            current = sorted(class_years, reverse=True)[0]
         if not current and ordered:
             current = ordered[0]
         return ClassYearsOut(years=ordered, current_year=current or None)

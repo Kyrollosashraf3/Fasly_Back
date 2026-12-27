@@ -39,16 +39,37 @@ PROMOTION_ROLES = (RoleEnum.SUPER_ADMIN, RoleEnum.ABONA, RoleEnum.GENERAL_ADMIN)
 SERVANT_CLOSE_ROLES = ("TEACHER", "ADMIN", "GENERAL_ADMIN")
 
 
-def current_academic_year(today: date | None = None) -> str:
+def coptic_year(today: date | None = None) -> int:
+    """Coptic (martyr) year number for a Gregorian date.
+
+    The Coptic year starts on 11 September (12 September before a Gregorian
+    leap year). Example: 2026-12-27 -> 1743.
+    """
     today = today or date.today()
-    start = today.year if today.month >= 9 else today.year - 1
-    return f"{start}/{start + 1}"
+    return today.year - 283 if (today.month, today.day) >= (9, 11) else today.year - 284
+
+
+def current_academic_year(today: date | None = None) -> str:
+    """Current service year as its Coptic number (``1743``)."""
+    return str(coptic_year(today))
+
+
+def coptic_year_bounds(year: int) -> tuple[date, date]:
+    """Gregorian start / end of a Coptic year number (``1743`` -> 2026-09-11..2027-09-10)."""
+    return date(year + 283, 9, 11), date(year + 284, 9, 10)
 
 
 def year_bounds(today: date | None = None) -> tuple[date, date]:
-    today = today or date.today()
-    start = today.year if today.month >= 9 else today.year - 1
-    return date(start, 9, 1), date(start + 1, 8, 31)
+    return coptic_year_bounds(coptic_year(today))
+
+
+def year_key(name: str | None) -> str:
+    """Comparable year label: legacy ``2026/2027`` and Coptic ``1743`` match."""
+    text = (name or "").strip()
+    match = re.fullmatch(r"(\d{4})\s*/\s*(\d{4})", text)
+    if match and int(match.group(1)) >= 1900:
+        return str(int(match.group(1)) - 283)
+    return text
 
 
 def next_year_label(name: str) -> str | None:
@@ -65,10 +86,11 @@ def next_year_label(name: str) -> str | None:
 
 
 def academic_year_bounds(name: str) -> tuple[date, date]:
-    """Map a class academic year (``2027/2028``) to its start / end dates."""
-    import re
-
-    found = re.findall(r"\d{2,4}", name or "")
+    """Map a Coptic year (``1743``) or legacy range (``2027/2028``) to dates."""
+    text = (name or "").strip()
+    if re.fullmatch(r"\d{4}", text):
+        return coptic_year_bounds(int(text))
+    found = re.findall(r"\d{2,4}", text)
     try:
         start = int(found[0])
         end = int(found[1])
@@ -185,20 +207,25 @@ class ServiceYearService(BaseService):
                 )
             )
         # The following year is always available so a class can be promoted
-        # into it before any class of that year exists.
-        ordered = sorted(names | existing, reverse=True)
-        upcoming = next_year_label(ordered[0]) if ordered else None
-        if upcoming and upcoming not in names and upcoming not in existing:
-            starts_on, ends_on = academic_year_bounds(upcoming)
-            self.db.add(
-                ServiceYear(
-                    church_id=church_id,
-                    name=upcoming,
-                    starts_on=starts_on,
-                    ends_on=ends_on,
-                    is_current=False,
+        # into it before any class of that year exists. Compare year labels by
+        # their numeric (Coptic) value, not as text.
+        all_names = names | existing
+        numeric_keys = [
+            int(year_key(n)) for n in all_names if year_key(n).isdigit()
+        ]
+        if numeric_keys:
+            upcoming = str(max(numeric_keys) + 1)
+            if not any(year_key(n) == upcoming for n in all_names):
+                starts_on, ends_on = academic_year_bounds(upcoming)
+                self.db.add(
+                    ServiceYear(
+                        church_id=church_id,
+                        name=upcoming,
+                        starts_on=starts_on,
+                        ends_on=ends_on,
+                        is_current=False,
+                    )
                 )
-            )
         self.db.flush()
 
     def list(self) -> list[ServiceYear]:
@@ -341,10 +368,11 @@ class PromotionService(BaseService):
         return year
 
     def preview(self, data) -> dict:
-        """Preview one class transfer from the old year to the new year.
+        """Preview class transfers from the old year to the new year.
 
-        Only boys whose current class already has a next class configured are
-        returned; classes without a promotion order are ignored entirely.
+        A chosen class may send its boys to an explicit target class even when
+        no next class is configured. With no class chosen (all classes), each
+        class follows its configured next class in the new year.
         """
         church_id = self._church_id(data.church_id)
         self._ensure_writer(church_id)
@@ -363,16 +391,8 @@ class PromotionService(BaseService):
         to_classes = {
             cid: klass
             for cid, klass in classes.items()
-            if (klass.academic_year or "").strip() == (to_year.name or "").strip()
+            if year_key(klass.academic_year) == year_key(to_year.name)
         }
-        target_override = None
-        if getattr(data, "to_class_id", None) is not None:
-            target_override = to_classes.get(int(data.to_class_id))
-            if target_override is None:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="الفصل الجديد لازم يكون من السنة الجديدة.",
-                )
         from_class_id = getattr(data, "from_class_id", None)
         if from_class_id is not None:
             from_class_id = int(from_class_id)
@@ -383,11 +403,24 @@ class PromotionService(BaseService):
                     detail="الفصل المختار مش موجود في الكنيسة.",
                 )
             if from_year is not None and (
-                (klass.academic_year or "").strip() != (from_year.name or "").strip()
+                year_key(klass.academic_year) != year_key(from_year.name)
             ):
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="الفصل المختار مش تابع لسنة الترقية.",
+                )
+
+        # An explicit target only makes sense for one chosen class. When the
+        # caller promotes every class at once, each class follows its next class.
+        target_override = None
+        if from_class_id is not None and getattr(data, "to_class_id", None) is not None:
+            target_override = to_classes.get(int(data.to_class_id)) or classes.get(
+                int(data.to_class_id)
+            )
+            if target_override is None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="الفصل الجديد مش موجود في الكنيسة.",
                 )
 
         query = (
@@ -398,39 +431,52 @@ class PromotionService(BaseService):
                 joinedload(UserAssignment.class_),
             )
             .join(Role, UserAssignment.role_id == Role.id)
+            .join(SchoolClass, UserAssignment.class_id == SchoolClass.id)
             .filter(
                 UserAssignment.church_id == church_id,
                 UserAssignment.is_active.is_(True),
+                SchoolClass.church_id == church_id,
                 Role.name == "BOY",
             )
         )
-        if from_year is not None:
-            query = query.filter(UserAssignment.service_year_id == from_year.id)
         if from_class_id is not None:
             query = query.filter(UserAssignment.class_id == from_class_id)
+        elif from_year is not None:
+            # Match by the class's year, not the assignment's service year:
+            # older active rows can carry a different (or empty) service year.
+            from_class_ids = [
+                cid
+                for cid, klass in classes.items()
+                if klass.church_id == church_id
+                and year_key(klass.academic_year) == year_key(from_year.name)
+            ]
+            query = query.filter(UserAssignment.class_id.in_(from_class_ids or [-1]))
         if scope is not None:
             query = query.filter(UserAssignment.class_id.in_(scope or [-1]))
 
         items: list[dict] = []
         summary = {"total": 0, "promote": 0}
+        seen_assignments: set[int] = set()
         for assignment in query.order_by(UserAssignment.id).all():
-            if assignment.service_year_id == to_year.id:
+            if assignment.id in seen_assignments:
                 continue
             klass = assignment.class_ or classes.get(assignment.class_id)
             person = assignment.person
             if klass is None:
                 continue
-            # Classes without a configured next class never show up here.
-            if klass.is_terminal or klass.next_class_id is None or klass.next_class_id == klass.id:
-                continue
-            nxt = classes.get(klass.next_class_id)
             proposed = target_override
             if proposed is None:
+                if klass.is_terminal:
+                    continue
+                if klass.next_class_id is None or klass.next_class_id == klass.id:
+                    continue
+                nxt = classes.get(klass.next_class_id)
                 if nxt is None or nxt.church_id != church_id:
                     continue
-                if (nxt.academic_year or "").strip() != (to_year.name or "").strip():
+                if year_key(nxt.academic_year) != year_key(to_year.name):
                     continue
                 proposed = nxt
+            seen_assignments.add(assignment.id)
             summary["total"] += 1
             summary["promote"] += 1
             items.append(
@@ -538,7 +584,11 @@ class PromotionService(BaseService):
                         status_code=status.HTTP_400_BAD_REQUEST,
                         detail=f"الفصل {target_id} مش موجود في الكنيسة.",
                     )
-                if (target_class.academic_year or "").strip() != (to_year.name or "").strip():
+                target_year_key = year_key(target_class.academic_year)
+                allowed_years = {year_key(to_year.name)}
+                if from_year is not None and decision.action in ("move", "stay"):
+                    allowed_years.add(year_key(from_year.name))
+                if target_year_key not in allowed_years:
                     raise HTTPException(
                         status_code=status.HTTP_400_BAD_REQUEST,
                         detail="الفصل الجديد لازم يكون من السنة الجديدة.",
@@ -602,6 +652,21 @@ class PromotionService(BaseService):
                     )
                     continue
 
+                target_year_key = year_key(target_class.academic_year)
+                target_year = to_year
+                if target_year_key != year_key(to_year.name):
+                    matching_year = next(
+                        (
+                            row
+                            for row in self.db.query(ServiceYear)
+                            .filter(ServiceYear.church_id == church_id)
+                            .all()
+                            if year_key(row.name) == target_year_key
+                        ),
+                        None,
+                    )
+                    if matching_year is not None:
+                        target_year = matching_year
                 existing = (
                     self.db.query(UserAssignment.id)
                     .filter(
@@ -609,7 +674,7 @@ class PromotionService(BaseService):
                         UserAssignment.person_id == assignment.person_id,
                         UserAssignment.role_id == assignment.role_id,
                         UserAssignment.church_id == church_id,
-                        UserAssignment.service_year_id == to_year.id,
+                        UserAssignment.service_year_id == target_year.id,
                         UserAssignment.class_id == target_class.id,
                         UserAssignment.is_active.is_(True),
                     )
@@ -646,7 +711,7 @@ class PromotionService(BaseService):
                     person_id=assignment.person_id,
                     role_id=assignment.role_id,
                     class_id=target_class.id,
-                    service_year_id=to_year.id,
+                    service_year_id=target_year.id,
                     is_active=True,
                 )
                 self.db.add(new_assignment)

@@ -612,8 +612,8 @@ def _ensure_progression_schema() -> None:
 
         # 4) Service years: one current year per church.
         today = date.today()
-        start_year = today.year if today.month >= 9 else today.year - 1
-        year_name = f"{start_year}/{start_year + 1}"
+        coptic = today.year - 283 if (today.month, today.day) >= (9, 11) else today.year - 284
+        year_name = str(coptic)
         churches = [row[0] for row in conn.execute(text("SELECT id FROM churches"))]
         for church_id in churches:
             current = conn.execute(
@@ -647,8 +647,8 @@ def _ensure_progression_schema() -> None:
                     {
                         "c": church_id,
                         "n": year_name,
-                        "s": date(start_year, 9, 1),
-                        "e": date(start_year + 1, 8, 31),
+                        "s": date(coptic + 283, 9, 11),
+                        "e": date(coptic + 284, 9, 10),
                     },
                 )
 

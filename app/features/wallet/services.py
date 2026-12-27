@@ -121,6 +121,7 @@ def wallet_debit(
     kind: str,
     class_id: int | None = None,
     service_year_id: int | None = None,
+    budget_id: int | None = None,
     ref_type: str | None = None,
     ref_id: int | None = None,
     note: str | None = None,
@@ -144,6 +145,7 @@ def wallet_debit(
         person_id=person_id,
         class_id=class_id,
         service_year_id=service_year_id,
+        budget_id=budget_id,
         amount=-amount,
         kind=kind,
         ref_type=ref_type,
@@ -440,6 +442,15 @@ class WalletService(BaseService):
             "شحن يدوي" if data.direction == "charge" else "خصم يدوي"
         )
         if data.direction == "charge":
+            # Charging a boy draws from the class yearly balance.
+            budget_id = _consume_budget(
+                self.db,
+                user=self.user,
+                church_id=assignment.church_id,
+                class_id=assignment.class_id,
+                service_year_id=year.id,
+                amount=data.amount,
+            )
             wallet_credit(
                 self.db,
                 church_id=assignment.church_id,
@@ -448,10 +459,13 @@ class WalletService(BaseService):
                 kind="charge",
                 class_id=assignment.class_id,
                 service_year_id=year.id,
+                budget_id=budget_id,
                 note=note,
                 created_by=self.user_id,
             )
         else:
+            # Deducting a boy returns the tokens to the class balance.
+            budget = _get_budget(self.db, assignment.church_id, assignment.class_id, year.id)
             wallet_debit(
                 self.db,
                 church_id=assignment.church_id,
@@ -460,6 +474,7 @@ class WalletService(BaseService):
                 kind="deduct",
                 class_id=assignment.class_id,
                 service_year_id=year.id,
+                budget_id=budget.id if budget is not None else None,
                 note=note,
                 created_by=self.user_id,
             )
@@ -505,6 +520,7 @@ class WalletService(BaseService):
         ensure_staff(self.user)
         team = self._team(data.team_id)
         year = ensure_current_service_year(self.db, team.church_id)
+        budget = _get_budget(self.db, team.church_id, team.class_id, year.id)
         if data.direction == "deduct":
             balance = _team_balance(self.db, team.id, year.id)
             if balance < data.amount:
@@ -514,15 +530,25 @@ class WalletService(BaseService):
                 )
             amount = -data.amount
             kind = "deduct"
+            budget_id = budget.id if budget is not None else None
         else:
             amount = data.amount
             kind = "charge"
+            budget_id = _consume_budget(
+                self.db,
+                user=self.user,
+                church_id=team.church_id,
+                class_id=team.class_id,
+                service_year_id=year.id,
+                amount=data.amount,
+            )
         self.db.add(
             TeamTokenEntry(
                 church_id=team.church_id,
                 class_id=team.class_id,
                 team_id=team.id,
                 service_year_id=year.id,
+                budget_id=budget_id,
                 amount=amount,
                 kind=kind,
                 note=(data.note or "").strip()
