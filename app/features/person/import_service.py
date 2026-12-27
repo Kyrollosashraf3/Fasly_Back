@@ -50,7 +50,7 @@ from app.features.role.models.role import Role
 from app.features.school_class.models.school_class import SchoolClass
 from app.features.school_class.services import ClassService
 from app.features.user_assignment.models.user_assignment import UserAssignment
-from app.models.enums import GenderEnum, RoleEnum
+from app.models.enums import FatherEnum, GenderEnum, RoleEnum
 
 logger = get_logger(__name__)
 
@@ -59,31 +59,67 @@ EXTENSIONS = (".xlsx", ".xlsm")
 
 #: The template columns, in order. ``key`` is the internal name.
 COLUMNS: tuple[tuple[str, str], ...] = (
-    ("full_name", "الاسم"),
-    ("phone", "التليفون"),
+    ("full_name", "الاسم*"),
     ("church_name", "الكنيسة"),
-    ("role", "الدور"),
-    ("class_name", "الفصل"),
+    ("phone", "التليفون"),
     ("phone_2", "هاتف بديل"),
     ("birth_date", "تاريخ الميلاد"),
     ("gender", "النوع"),
-    ("teacher_name", "خادم المجموعة"),
-    ("note", "ملاحظة"),
+    ("zone", "المنطقة"),
+    ("address", "العنوان"),
+    ("father_name", "أب الاعتراف"),
+    ("national_id", "الرقم القومي"),
+    ("note", "ملاحظات"),
+    ("issue_flag", "حالة خاصة"),
+    ("class_name", "اسم الفصل"),
+    ("role", "الدور"),
 )
 
 #: Anything a sheet header may be called, folded by ``normalise_name``.
 HEADER_ALIASES: dict[str, set[str]] = {
-    "full_name": {"الاسم", "اسم", "name", "full_name", "اسم الشخص", "اسم الشخص كامل"},
+    "full_name": {"الاسم", "الاسم*", "اسم", "name", "full_name", "اسم الشخص", "اسم الشخص كامل"},
     "phone": {"التليفون", "الهاتف", "هاتف", "phone", "الموبايل", "رقم الهاتف", "الرقم"},
-    "church_name": {"الكنيسة", "كنيسة", "church", "church_name"},
+    "church_name": {"الكنيسة", "اسم الكنيسة", "كنيسة", "church", "church_name"},
     "role": {"الدور", "role", "الصفة", "الوظيفة"},
     "class_name": {"الفصل", "class", "class_name", "الصف", "الشعبة", "اسم الفصل"},
     "phone_2": {"هاتف بديل", "الهاتف البديل", "phone_2", "رقم بديل"},
     "birth_date": {"تاريخ الميلاد", "الميلاد", "birth_date"},
-    "gender": {"النوع الاجتماعي", "gender", "الجنس"},
-    "teacher_name": {"خادم المجموعة", "الخادم", "teacher_name", "اسم الخادم", "خادم"},
+    "gender": {"النوع الاجتماعي", "النوع", "gender", "الجنس"},
+    "zone": {"المنطقة", "منطقة", "zone"},
+    "address": {"العنوان", "عنوان", "address"},
+    "father_name": {
+        "أب الاعتراف",
+        "اب الاعتراف",
+        "أب الاعتراف — اسم الكاهن",
+        "اسم الكاهن",
+        "father_name",
+    },
+    "national_id": {"الرقم القومي", "رقم قومي", "national_id", "national id"},
+    "issue_flag": {"حالة خاصة", "حالة خاصة؟", "issue_flag", "محتاج متابعة"},
     "note": {"ملاحظة", "ملاحظات", "note", "ملحوظة"},
 }
+
+_FATHER_ALIASES = {
+    normalise_name(member.value): member for member in FatherEnum
+}
+
+
+def _father(value) -> FatherEnum | None:
+    text = normalise_name(_text(value) or "")
+    if not text:
+        return None
+    return _FATHER_ALIASES.get(text)
+
+
+def _flag(value) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = normalise_name(_text(value) or "")
+    return text in {"نعم", "ايوه", "ايوه", "true", "1", "yes", "محتاج متابعة", "متابعة"}
 
 #: role cell -> the roles table name.
 ROLE_ALIASES: dict[str, str] = {
@@ -183,9 +219,16 @@ class PersonImportService(BaseService):
         sheet = book.active
         sheet.title = SHEET
 
+        # عمود الكنيسة للسوبر أدمن بس؛ المستخدم التابع لكنيسة بيتحسب تلقائي.
+        show_church = has_role(self.user, RoleEnum.SUPER_ADMIN)
+        columns = [
+            (key, label)
+            for key, label in COLUMNS
+            if key != "church_name" or show_church
+        ]
         head_font = Font(bold=True, color="FFFFFF")
         head_fill = PatternFill("solid", fgColor="1E2A4A")
-        for index, (_, label) in enumerate(COLUMNS, start=1):
+        for index, (_, label) in enumerate(columns, start=1):
             cell = sheet.cell(row=1, column=index, value=label)
             cell.font = head_font
             cell.fill = head_fill
@@ -201,22 +244,50 @@ class PersonImportService(BaseService):
         church = self._default_church_name()
 
         def row(name, phone, role, klass, **extra):
-            sheet.append([
-                name,
-                phone,
-                church,
-                role,
-                klass,
-                extra.get("phone_2", ""),
-                extra.get("birth_date", ""),
-                extra.get("gender", ""),
-                extra.get("teacher_name", ""),
-                extra.get("note", ""),
-            ])
+            values = {
+                "full_name": name,
+                "church_name": church,
+                "phone": phone,
+                "phone_2": extra.get("phone_2", ""),
+                "birth_date": extra.get("birth_date", ""),
+                "gender": extra.get("gender", ""),
+                "zone": extra.get("zone", ""),
+                "address": extra.get("address", ""),
+                "father_name": extra.get("father_name", ""),
+                "national_id": extra.get("national_id", ""),
+                "note": extra.get("note", ""),
+                "issue_flag": extra.get("issue_flag", ""),
+                "class_name": klass,
+                "role": role,
+            }
+            sheet.append([values.get(key, "") for key, _ in columns])
 
         # ولد + خادمة، كل واحد في فصله
-        row("مينا سامح", "01000000001", "ولد", first, birth_date="2018-05-01", gender="ذكر")
-        row("مريم عاطف", "01000000002", "خادم", first, gender="أنثى")
+        row(
+            "مينا سامح",
+            "01000000001",
+            "ولد",
+            first,
+            birth_date="2018-05-01",
+            gender="ذكر",
+            zone="المنيا",
+            address="شارع الجمهورية",
+            father_name="ابونا كيرلس روماني",
+            national_id="31805011234567",
+            note="متابعة أسبوعية",
+            issue_flag="لا",
+        )
+        row(
+            "مريم عاطف",
+            "01000000002",
+            "خادم",
+            first,
+            gender="أنثى",
+            phone_2="01100000002",
+            zone="المنيا",
+            father_name="ابونا ارسانيوس عزت",
+            issue_flag="لا",
+        )
         # نفس الخادمة بتخدم في فصل تاني — صف تاني بنفس التليفون
         row("مريم عاطف", "01000000002", "خادم", second)
         # أمين فصل
@@ -239,7 +310,9 @@ class PersonImportService(BaseService):
             "مثال: ولد بقى خادم → صف تاني بنفس التليفون والدور «خادم».",
             "الدور: ولد / خادم / أمين فصل / أمين عام. (والأمين العام بيتضاف من الأدمن العام أو أبونا.)",
             "الفصل مطلوب لكل دور ما عدا «أبونا».",
-            "الكنيسة اختيارية: لو فاضية يتعتمد كنيسة حسابك. اكتبها لو بتستورد لكنيسة تانية.",
+            "الأعمدة: الاسم*، التليفون، هاتف بديل، تاريخ الميلاد، النوع، المنطقة، العنوان، أب الاعتراف، الرقم القومي، ملاحظات، حالة خاصة، اسم الفصل، الدور.",
+            "حالة خاصة: اكتب «نعم» أو «لا» (يظهر بعلامة حمرا في القوائم).",
+            "عمود «الكنيسة» بيظهر للسوبر أدمن بس؛ ولو فاضي بيتعتمد الكنيسة المختارة. حساب الكنيسة بتتحسب كنيسته تلقائي.",
             "التليفون هو مفتاح التعرف على الشخص الأول، ولو مفيش تليفون بيتم التعرف بالاسم.",
             "المعاينة قبل الحفظ بتقسم الصفوف: جديد / موجود (تعيين جديد بس) / مشكلة.",
             "الشيتات التانية: «الفصول» فيها أسماء الفصول المسموحة، و«الأدوار» فيها أسماء الأدوار.",
@@ -497,6 +570,11 @@ class PersonImportService(BaseService):
             gender = _GENDER_ALIASES.get(
                 normalise_name(_text(record.get("gender")) or ""), GenderEnum.MALE
             )
+            zone = _text(record.get("zone"))
+            address = _text(record.get("address"))
+            father_name = _father(record.get("father_name"))
+            national_id = _text(record.get("national_id"))
+            issue_flag = _flag(record.get("issue_flag"))
 
             person, matched_by, candidates = self._match_person(
                 church_id, phone, name
@@ -543,13 +621,17 @@ class PersonImportService(BaseService):
                     "phone_2": _phone(record.get("phone_2")),
                     "gender": gender,
                     "birth_date": birth_date,
+                    "zone": zone,
+                    "address": address,
+                    "father_name": father_name,
+                    "national_id": national_id,
+                    "issue_flag": issue_flag,
                     "note": _text(record.get("note")),
                     "role": role_name,
                     "role_id": role.id,
                     "role_label": self._role_label(role_name),
                     "class_id": klass.id if klass is not None else None,
                     "class_name": klass.name if klass is not None else None,
-                    "teacher_name": _text(record.get("teacher_name")),
                     "action": action,
                     "message": message,
                     "matched_by": matched_by,
@@ -616,7 +698,12 @@ class PersonImportService(BaseService):
                         phone_2=item["phone_2"],
                         gender=item["gender"],
                         birth_date=item["birth_date"],
+                        zone=item["zone"],
+                        address=item["address"],
+                        father_name=item["father_name"],
+                        national_id=item["national_id"],
                         note=item["note"],
+                        issue_flag=item["issue_flag"],
                     )
                     self.db.add(person)
                     self.db.flush()
@@ -636,9 +723,6 @@ class PersonImportService(BaseService):
             self.db.flush()
             item["applied"] = True
             item["assignment_id"] = assignment.id
-
-            if item["role"] == "BOY" and item["teacher_name"] and item["_class"]:
-                self._link_group(item, assignment)
 
         commit(self.db, "people import")
 
