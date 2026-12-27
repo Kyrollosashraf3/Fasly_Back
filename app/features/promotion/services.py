@@ -893,25 +893,37 @@ class PromotionService(BaseService):
             .order_by(ServiceYear.starts_on.desc(), ServiceYear.id.desc())
             .all()
         )
+        year_by_key = {year_key(y.name): y.id for y in years}
+        current_year_id = None
+        if current_name:
+            for y in years:
+                if (y.name or "").strip() == current_name:
+                    current_year_id = y.id
+                    break
+        q = (
+            self.db.query(UserAssignment)
+            .options(joinedload(UserAssignment.class_))
+            .join(Role, UserAssignment.role_id == Role.id)
+            .filter(
+                UserAssignment.church_id == church_id,
+                Role.name == "BOY",
+            )
+        )
+        if scope is not None:
+            q = q.filter(UserAssignment.class_id.in_(scope or [-1]))
+        counts: dict[int, int] = {}
+        for assignment in q.all():
+            yid = assignment.service_year_id
+            if yid is None and assignment.class_ is not None:
+                yid = year_by_key.get(year_key(assignment.class_.academic_year))
+            if yid is None or yid == current_year_id:
+                continue
+            counts[yid] = counts.get(yid, 0) + 1
         out: list[dict] = []
         for year in years:
             if current_name and (year.name or "").strip() == current_name:
                 continue
-            count_query = (
-                self.db.query(func.count(UserAssignment.id))
-                .join(Role, UserAssignment.role_id == Role.id)
-                .filter(
-                    UserAssignment.church_id == church_id,
-                    UserAssignment.service_year_id == year.id,
-                    Role.name == "BOY",
-                )
-            )
-            if scope is not None:
-                count_query = count_query.filter(
-                    UserAssignment.class_id.in_(scope or [-1])
-                )
-            count = count_query.scalar() or 0
-            if not count:
+            if counts.get(year.id, 0) == 0:
                 continue
             out.append(
                 {
@@ -919,7 +931,7 @@ class PromotionService(BaseService):
                     "name": year.name,
                     "starts_on": year.starts_on,
                     "ends_on": year.ends_on,
-                    "boys_count": int(count),
+                    "boys_count": int(counts[year.id]),
                 }
             )
         return out
@@ -945,14 +957,23 @@ class PromotionService(BaseService):
             .join(Role, UserAssignment.role_id == Role.id)
             .filter(
                 UserAssignment.church_id == church_id,
-                UserAssignment.service_year_id == year.id,
                 Role.name == "BOY",
             )
         )
         if scope is not None:
             query = query.filter(UserAssignment.class_id.in_(scope or [-1]))
+        target_key = year_key(year.name)
         assignments = sorted(
-            query.all(),
+            [
+                row
+                for row in query.all()
+                if row.service_year_id == year.id
+                or (
+                    row.service_year_id is None
+                    and row.class_ is not None
+                    and year_key(row.class_.academic_year) == target_key
+                )
+            ],
             key=lambda row: (
                 row.person.full_name if row.person is not None else "",
                 row.id,
