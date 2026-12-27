@@ -32,6 +32,7 @@ from app.core.data.common import (
     assignment_rows,
     ensure_boy_access,
     ensure_my_church,
+    effective_role_enums,
     ensure_staff,
     get_or_404,
     group_boy_ids_for_teacher,
@@ -39,6 +40,7 @@ from app.core.data.common import (
     has_role,
     is_manager,
     is_only_boy,
+    is_unrestricted,
     is_past_friday,
     my_class_ids,
     normalise,
@@ -106,10 +108,12 @@ class _Member:
     phone: str | None
     phone_2: str | None
     last_visit_date: date | None
+    gender: str | None = None
 
     @classmethod
     def of(cls, assignment: UserAssignment) -> "_Member":
         person = assignment.person
+        gender = getattr(person.gender, "value", person.gender)
         return cls(
             id=assignment.id,
             person_id=person.id,
@@ -119,6 +123,7 @@ class _Member:
             phone=person.phone,
             phone_2=person.phone_2,
             last_visit_date=person.last_visit_date,
+            gender=gender,
         )
 
     @property
@@ -381,6 +386,8 @@ class DashboardService(BaseService):
         date_mode: str = "all",
         streak_from=None,
         streak_to=None,
+        my_group: bool = False,
+        gender: str | None = None,
     ) -> dict:
         classes = self._scope_classes(class_id, class_ids)
         labels = self._class_labels()
@@ -402,7 +409,24 @@ class DashboardService(BaseService):
         # Narrow every source row to the classes in scope first, so the class
         # picker really drives the whole page.
         boys = [b for b in self._boys() if b.class_id in class_set]
-        scoped_attends = [a for a in self._attends() if a.class_id in class_set]
+        if my_group:
+            teacher_ids = assignment_ids_for_person(
+                self.db,
+                self.user.person_id,
+                church_id=self.user.church_id,
+                role_names=("TEACHER",),
+                active_only=True,
+            )
+            group_ids = self._group_boy_ids(teacher_ids)
+            boys = [b for b in boys if b.id in group_ids]
+        if gender in ("m", "f"):
+            boys = [b for b in boys if b.gender == gender]
+        boy_ids = {b.id for b in boys}
+        scoped_attends = [
+            a
+            for a in self._attends()
+            if a.class_id in class_set and _attend_boy_id(a) in boy_ids
+        ]
         attends = [a for a in scoped_attends if in_range(a.date)]
         checks = [
             c for c in self._checks() if c.class_id in class_set and in_range(c.date)
@@ -411,7 +435,9 @@ class DashboardService(BaseService):
         follow_ups = [
             f
             for f in self._follow_ups()
-            if f.class_id in class_set and in_range(f.action_date)
+            if f.class_id in class_set
+            and in_range(f.action_date)
+            and (f.boy_assignment_id is None or f.boy_assignment_id in boy_ids)
         ]
 
         boys_by_id = {b.id: b for b in boys}
@@ -448,6 +474,8 @@ class DashboardService(BaseService):
                 "date_mode": date_mode,
                 "date_from": _iso(date_from),
                 "date_to": _iso(date_to),
+                "my_group": bool(my_group),
+                "gender": gender,
             },
             "counts": {
                 "boys": len(boys),
@@ -972,6 +1000,9 @@ class DashboardService(BaseService):
                 person_fk: p.id,
                 name_key: p.name,
                 "class_id": p.class_id,
+                "gender": p.gender,
+                "phone": p.phone,
+                "phone_2": p.phone_2,
             }
             if rows:
                 entry["count"] = len(rows)
@@ -1008,6 +1039,9 @@ class DashboardService(BaseService):
                         "class_id": p.class_id,
                         "last_visit_date": _iso(last),
                         "days": (date.today() - last).days if last else None,
+                        "gender": p.gender,
+                        "phone": p.phone,
+                        "phone_2": p.phone_2,
                     }
                 )
             else:
@@ -1140,11 +1174,16 @@ class DashboardService(BaseService):
             s = _trailing_streak(h, max(sessions) if sessions else None, sessions)
             wanted = len(sessions) if window is not None else streak_n
             if sessions and s >= wanted:
+                boy = boys_by_id.get(boy_id)
                 groups[c].append(
                     {
                         "boy_id": boy_id,
                         "boy_name": self._boy_name(boys_by_id, boy_id),
                         "streak": s,
+                        "class_id": boy.class_id if boy else c,
+                        "gender": boy.gender if boy else None,
+                        "phone": boy.phone if boy else None,
+                        "phone_2": boy.phone_2 if boy else None,
                     }
                 )
         for lst in groups.values():
@@ -1187,6 +1226,9 @@ class DashboardService(BaseService):
                     "boy_name": b.name or "—",
                     "class_id": b.class_id,
                     "date": _iso(session),
+                    "gender": b.gender,
+                    "phone": b.phone,
+                    "phone_2": b.phone_2,
                 }
             )
         absent.sort(key=lambda x: x["boy_name"])
@@ -1242,6 +1284,9 @@ class DashboardService(BaseService):
                         "absent_count": n_abs,
                         "present_count": n_present,
                         "percent": _pct(n_present, n_sessions),
+                        "gender": b.gender,
+                        "phone": b.phone,
+                        "phone_2": b.phone_2,
                     }
                 )
         for lst in groups.values():
@@ -1446,6 +1491,102 @@ class DashboardService(BaseService):
             "items": items,
         }
 
+    # ---------------- create competition from a list ----------------
+    def create_competition(self, data) -> dict:
+        """Create a class competition and auto-register the selected boys.
+
+        Called from «المواظبون على الحضور» and «أعياد الميلاد»: the dashboard
+        already knows which boys belong in the list, so it sends their ids and
+        this method writes the task then one recitation row per boy (which also
+        credits each boy's reward from the class budget, like a normal recitation).
+        """
+        from app.features.promotion.services import ensure_current_service_year
+        from app.features.task.schemas.task import TaskCreate
+        from app.features.task.services import TaskService
+        from app.features.task_value.schemas.task_value import TaskValueCreate
+        from app.features.task_value.services import TaskValueService
+        from app.features.wallet.services import _budget_used, _get_budget
+
+        ids = list(dict.fromkeys(int(i) for i in data.boy_ids))
+        valid = {
+            int(row[0])
+            for row in self.db.query(UserAssignment.id)
+            .join(Role, UserAssignment.role_id == Role.id)
+            .filter(
+                UserAssignment.id.in_(ids),
+                UserAssignment.class_id == data.class_id,
+                UserAssignment.is_active.is_(True),
+                Role.name == "BOY",
+            )
+            .all()
+        }
+        ordered = [bid for bid in ids if bid in valid]
+        if not ordered:
+            raise HTTPException(
+                status_code=400,
+                detail="مفيش أولاد في الفصل ده لتسجيلهم في المسابقة.",
+            )
+
+        school_class = get_or_404(self.db, SchoolClass, data.class_id, "Class")
+        if data.value > 0:
+            year = ensure_current_service_year(self.db, school_class.church_id)
+            budget = _get_budget(
+                self.db, school_class.church_id, data.class_id, year.id
+            )
+            if budget is None and not (
+                is_unrestricted(self.user)
+                or RoleEnum.ABONA in effective_role_enums(self.user)
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="لا يوجد حد طايو لهذا الفصل في السنة الحالية. أمين المرحلة يحدده أولًا.",
+                )
+            if budget is not None:
+                remaining = budget.limit_amount - _budget_used(self.db, budget.id)
+                needed = data.value * len(ordered)
+                if needed > remaining:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"الحد المتبقي للفصل {remaining} طايو فقط، والمطلوب {needed}.",
+                    )
+
+        tasks = TaskService(self.db, self.user)
+        task = tasks.create(
+            TaskCreate(
+                task_name=data.task_name.strip(),
+                value=data.value,
+                class_id=data.class_id,
+                created_at=data.created_at,
+            )
+        )
+        if task.class_id != data.class_id:
+            tasks.delete(task.id)
+            raise HTTPException(
+                status_code=403,
+                detail="المسابقة لازم تكون في نفس الفصل.",
+            )
+
+        values = TaskValueService(self.db, self.user)
+        action_date = data.action_date or date.today()
+        registered = 0
+        for bid in ordered:
+            values.create(
+                TaskValueCreate(
+                    task_id=task.id,
+                    boy_assignment_id=bid,
+                    action_date=action_date,
+                    received=False,
+                )
+            )
+            registered += 1
+        return {
+            "task_id": task.id,
+            "task_name": task.task_name,
+            "class_id": task.class_id,
+            "value": task.value,
+            "registered": registered,
+        }
+
     # ---------------- boy drill-down ----------------
     def boy_profile(self, boy_id: int) -> dict:
         """One boy's file. ``boy_id`` is the boy's BOY assignment id."""
@@ -1500,6 +1641,13 @@ class DashboardService(BaseService):
             notes.insert(0, f"boy master note: {person.note}")
         season = self._season_table(recs, session_dates)
         gender = person.gender
+        # The servant responsible for the boy's group (not only the class teacher).
+        servant_name = None
+        owner_id = group_owner_map(self.db).get(assignment.id)
+        if owner_id is not None:
+            owner_row = assignment_rows(self.db, [owner_id]).get(owner_id)
+            if owner_row is not None and owner_row.person is not None:
+                servant_name = owner_row.person.full_name
         return {
             "boy": {
                 "id": assignment.id,
@@ -1517,7 +1665,9 @@ class DashboardService(BaseService):
                 "class_id": assignment.class_id,
                 "note": person.note,
                 "issue_flag": person.issue_flag,
+                "servant_name": servant_name,
             },
+            "servant_name": servant_name,
             "history": [
                 {
                     "id": r.id,

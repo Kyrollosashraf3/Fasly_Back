@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.core.auth.deps import get_current_user
+from app.features.dashboard.schemas import CompetitionCreate
 from app.features.dashboard.services import DashboardService
 from app.features.dashboard.follow_up_performance import FollowUpPerformanceService
 from app.db.database import get_db
@@ -42,6 +43,8 @@ def dashboard_summary(
     date_mode: str = Query(default="all", pattern="^(all|last_friday|season)$"),
     streak_from: date | None = Query(default=None),
     streak_to: date | None = Query(default=None),
+    my_group: bool = Query(default=False),
+    gender: str | None = Query(default=None, pattern="^(m|f)$"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -63,6 +66,8 @@ def dashboard_summary(
         date_mode=date_mode,
         streak_from=streak_from,
         streak_to=streak_to,
+        my_group=my_group,
+        gender=gender,
     )
 
 
@@ -169,6 +174,16 @@ def dashboard_follow_up(
         teacher_id=teacher_id,
         boy_id=boy_id,
     )
+
+
+@router.post("/competitions", status_code=201)
+def dashboard_create_competition(
+    data: CompetitionCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Create a class competition from a dashboard list and register its boys."""
+    return DashboardService(db, current_user).create_competition(data)
 
 
 @router.get("/birthdays")
