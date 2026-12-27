@@ -1628,34 +1628,28 @@ class DashboardService(BaseService):
         ensure_boy_access(self.db, self.user, assignment)
         person = assignment.person
 
+        # The file is the boy's CURRENT role/class only. Old years live behind
+        # the «السنوات الماضية» report, not in this season view.
         recs = (
             self.db.query(Attend)
-            .join(UserAssignment, Attend.user_assignment_id == UserAssignment.id)
-            .join(Role, UserAssignment.role_id == Role.id)
-            .filter(
-                UserAssignment.person_id == assignment.person_id,
-                Role.name == "BOY",
-            )
+            .filter(Attend.user_assignment_id == assignment.id)
             .order_by(Attend.date)
             .all()
         )
-        # Completed sessions come from every class this boy has records in, so a
-        # promoted boy keeps the sessions taken while he was in his old class.
-        # A session only counts for the class that actually recorded it.
-        boy_class_ids = {r.class_id for r in recs if r.class_id is not None}
+        session_dates: set[date] = set()
         if assignment.class_id is not None:
-            boy_class_ids.add(assignment.class_id)
-        class_attends = (
-            self.db.query(Attend)
-            .join(UserAssignment, Attend.user_assignment_id == UserAssignment.id)
-            .join(Role, UserAssignment.role_id == Role.id)
-            .filter(
-                Attend.class_id.in_(boy_class_ids),
-                Role.name == "BOY",
+            class_attends = (
+                self.db.query(Attend)
+                .filter(Attend.class_id == assignment.class_id)
+                .all()
             )
-            .all()
-        )
-        session_dates = _completed_sessions(class_attends, boy_class_ids)
+            season_start = _season_start()
+            last_friday = _last_friday_passed()
+            session_dates = {
+                d
+                for d in _completed_sessions(class_attends, {assignment.class_id})
+                if season_start <= d <= last_friday
+            }
         by_date_rec = {r.date: r for r in recs}
         present_sessions = sum(
             1
@@ -1713,9 +1707,9 @@ class DashboardService(BaseService):
             "notes": notes,
             "season": season,
             "session_dates": sorted(d.isoformat() for d in session_dates),
-            "followups": self._boy_followups(assignment.person_id),
-            "tasks": self._boy_tasks(assignment.person_id),
-            "trips": self._boy_trips(assignment.person_id),
+            "followups": self._boy_followups(assignment.person_id, [assignment.id]),
+            "tasks": self._boy_tasks(assignment.person_id, [assignment.id]),
+            "trips": self._boy_trips(assignment.person_id, [assignment.id]),
         }
 
     @staticmethod
@@ -1771,11 +1765,12 @@ class DashboardService(BaseService):
             "fridays": fridays,
         }
 
-    def _boy_tasks(self, person_id: int) -> list[dict]:
-        """Competitions this boy recited, across every year and class."""
-        assignment_ids = assignment_ids_for_person(
-            self.db, person_id, role_names=("BOY",)
-        )
+    def _boy_tasks(self, person_id: int, assignment_ids: list[int] | None = None) -> list[dict]:
+        """Competitions this boy recited, for the given assignments (or all)."""
+        if assignment_ids is None:
+            assignment_ids = assignment_ids_for_person(
+                self.db, person_id, role_names=("BOY",)
+            )
         if not assignment_ids:
             return []
         rows = (
@@ -1797,11 +1792,12 @@ class DashboardService(BaseService):
             for row in rows
         ]
 
-    def _boy_trips(self, person_id: int) -> list[dict]:
-        """Trips this boy attended (attend_flag), across every year."""
-        assignment_ids = assignment_ids_for_person(
-            self.db, person_id, role_names=("BOY",)
-        )
+    def _boy_trips(self, person_id: int, assignment_ids: list[int] | None = None) -> list[dict]:
+        """Trips this boy attended (attend_flag), for the given assignments (or all)."""
+        if assignment_ids is None:
+            assignment_ids = assignment_ids_for_person(
+                self.db, person_id, role_names=("BOY",)
+            )
         if not assignment_ids:
             return []
         rows = (
@@ -1824,16 +1820,19 @@ class DashboardService(BaseService):
             for row in rows
         ]
 
-    def _boy_followups(self, person_id: int) -> list[dict]:
-        """Follow-up log for one boy (all his BOY assignments), newest first.
+    def _boy_followups(
+        self, person_id: int, assignment_ids: list[int] | None = None
+    ) -> list[dict]:
+        """Follow-up log for one boy (one assignment, or all), newest first.
 
         Every servant's rows are in here, not only the reader's - this is the
         boy's own history - and ``teacher_name`` says who wrote each line. A boy
         login gets the date and the kind, never which servant came to his house.
         """
-        assignment_ids = assignment_ids_for_person(
-            self.db, person_id, role_names=("BOY",)
-        )
+        if assignment_ids is None:
+            assignment_ids = assignment_ids_for_person(
+                self.db, person_id, role_names=("BOY",)
+            )
         if not assignment_ids:
             return []
         recs = (

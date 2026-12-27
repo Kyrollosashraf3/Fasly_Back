@@ -31,6 +31,8 @@ from app.features.person.models.person import Person
 from app.features.promotion.models import PromotionBatch, ServiceYear
 from app.features.role.models.role import Role
 from app.features.school_class.models.school_class import SchoolClass
+from app.features.task_value.models.task_value import TaskValue
+from app.features.trip_attendance.models.trip_attendance import TripAttendance
 from app.features.user_assignment.models.user_assignment import UserAssignment
 from app.features.wallet.models import WalletTransaction
 from app.models.enums import RoleEnum
@@ -343,6 +345,17 @@ class PromotionService(BaseService):
             ensure_my_church(self.db, self.user, church_id)
             return
         deny("الترقية السنوية متاحة لأبونا أو أمين المرحلة أو مالك المنصة.")
+
+    def _ensure_reader(self, church_id: int) -> None:
+        """Past-year reports are readable by a class amin and above."""
+        if is_unrestricted(self.user):
+            ensure_my_church(self.db, self.user, church_id)
+            return
+        roles = {a.role.name for a in getattr(self.user, "active_assignments", [])}
+        if roles & {"ABONA", "GENERAL_ADMIN", "ADMIN"}:
+            ensure_my_church(self.db, self.user, church_id)
+            return
+        deny("كشف السنوات الماضية متاح لأمين الفصل فأعلى.")
 
     def _scope_class_ids(self, church_id: int) -> set[int] | None:
         """Classes the caller may promote; ``None`` = all classes in church."""
@@ -867,8 +880,9 @@ class PromotionService(BaseService):
     def past_years(self) -> list[dict]:
         """Every earlier service year that still holds boy records."""
         church_id = self._church_id()
-        self._ensure_writer(church_id)
+        self._ensure_reader(church_id)
         current_name = self._effective_current_year_name(church_id)
+        scope = self._scope_class_ids(church_id)
         years = (
             self.db.query(ServiceYear)
             .filter(ServiceYear.church_id == church_id)
@@ -879,7 +893,7 @@ class PromotionService(BaseService):
         for year in years:
             if current_name and (year.name or "").strip() == current_name:
                 continue
-            count = (
+            count_query = (
                 self.db.query(func.count(UserAssignment.id))
                 .join(Role, UserAssignment.role_id == Role.id)
                 .filter(
@@ -887,9 +901,12 @@ class PromotionService(BaseService):
                     UserAssignment.service_year_id == year.id,
                     Role.name == "BOY",
                 )
-                .scalar()
-                or 0
             )
+            if scope is not None:
+                count_query = count_query.filter(
+                    UserAssignment.class_id.in_(scope or [-1])
+                )
+            count = count_query.scalar() or 0
             if not count:
                 continue
             out.append(
@@ -906,7 +923,7 @@ class PromotionService(BaseService):
     def past_year_detail(self, year_id: int) -> dict:
         """One past year: attendance, liturgy, follow-ups, notes and tokens per boy."""
         church_id = self._church_id()
-        self._ensure_writer(church_id)
+        self._ensure_reader(church_id)
         year = self.db.get(ServiceYear, int(year_id))
         if year is None or year.church_id != church_id:
             raise HTTPException(
@@ -979,6 +996,23 @@ class PromotionService(BaseService):
                 .order_by(FollowUp.action_date.asc(), FollowUp.id.asc())
                 .all()
             )
+            tasks = (
+                self.db.query(TaskValue)
+                .options(joinedload(TaskValue.task))
+                .filter(TaskValue.boy_assignment_id == assignment.id)
+                .order_by(TaskValue.action_date.asc(), TaskValue.id.asc())
+                .all()
+            )
+            trips = (
+                self.db.query(TripAttendance)
+                .options(joinedload(TripAttendance.trip))
+                .filter(
+                    TripAttendance.boy_assignment_id == assignment.id,
+                    TripAttendance.attend_flag.is_(True),
+                )
+                .order_by(TripAttendance.id.asc())
+                .all()
+            )
             notes = [
                 {
                     "date": row.action_date.isoformat() if row.action_date else None,
@@ -1028,6 +1062,30 @@ class PromotionService(BaseService):
                     ),
                     "follow_ups_count": len(follow_ups),
                     "notes": notes,
+                    "tasks": [
+                        {
+                            "id": row.id,
+                            "task_id": row.task_id,
+                            "task_name": row.task.task_name if row.task else None,
+                            "date": row.action_date.isoformat()
+                            if row.action_date
+                            else None,
+                            "value": int(row.task.value) if row.task else 0,
+                            "received": bool(row.received),
+                        }
+                        for row in tasks
+                    ],
+                    "trips": [
+                        {
+                            "id": row.id,
+                            "trip_id": row.trip_id,
+                            "trip_name": row.trip.name if row.trip else None,
+                            "date": row.trip.created_at.isoformat()
+                            if row.trip and row.trip.created_at
+                            else None,
+                        }
+                        for row in trips
+                    ],
                     "tokens_received": int(tokens_received),
                 }
             )
