@@ -27,6 +27,7 @@ from app.core.data.common import (
     ensure_my_church,
     ensure_person_access,
     is_manager,
+    is_only_boy,
     is_unrestricted,
     lesson_class,
 )
@@ -166,9 +167,12 @@ class ImageService(BaseService):
             return
         if record.person_id is not None:
             self._person(record.person_id)
-            if is_manager(self.user):
+            # Staff who can see the person (servant of his class, amin,
+            # abona, super admin) may delete a boy's photo; a boy can only
+            # delete photos he uploaded himself.
+            if not is_only_boy(self.user):
                 return
-            deny("حذف الصور متاح لصاحبها أو الأمين.")
+            deny("حذف الصور متاح للخادم أو الأمين أو صاحب الصورة.")
         if record.reference_folder_id is not None:
             ensure_folder_writer(self.db, self.user, record.reference_folder)
             return

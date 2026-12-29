@@ -415,3 +415,21 @@ npm run build
       libxcb.so.1 على Linux) وبيثبّت opencv-python-headless مكانه بعد التثبيت،
       plus بيضيف مكتبات النظام الاحتياطية (libgl1, libglib2.0-0, libxcb1,
       libsm6, libxext6, libgomp1) عشان cv2 يتستورد عادي على السيرفر.
+
+--------------------------------------------------------------------------------
+تحديث ديسمبر 2026 — حساب الولد والصور
+--------------------------------------------------------------------------------
+- BoyAccountService.overview في features/wallet/services.py يعيد:
+  البيانات الشخصية + wallet + attendance + trips + pending_tasks +
+  done_tasks + team_standings.
+- done_tasks أضيفت لإظهار المسابقات التي سمعها الولد في تطبيق الأندرويد
+  وواجهة الريأكت.
+- PATCH /boy/me/profile يقبل note فقط، ويرفض أي حقل آخر برسالة:
+  «يمكنك كتابة ملاحظتك فقط. باقي البيانات يعدلها أمين الفصل.»
+- ImageService في features/image/services.py:
+  * رؤية صور الشخص: ensure_person_access.
+  * تعديل الملاحظة: _ensure_reader.
+  * حذف صور الشخص: صاحب الرفع، أو أي حساب staff/أمين/أبونا/سوبر أدمن
+    يرى الشخص (ليس ولدًا فقط). الولد لا يحذف صور غيره.
+  * الصور على R2 والميتاداتا في PostgreSQL.
+- أي تعديل باك إند يحتاج deploy على Railway بعد الدفع إلى main.
