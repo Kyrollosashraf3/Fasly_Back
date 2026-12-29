@@ -809,6 +809,27 @@ class BoyAccountService(BaseService):
             for task in tasks
         ]
 
+    def _done_tasks(self, assignment: UserAssignment) -> list[dict]:
+        """Competitions this boy already recited (recorded in task_values)."""
+        rows = (
+            self.db.query(TaskValue)
+            .options(joinedload(TaskValue.task))
+            .filter(TaskValue.boy_assignment_id == assignment.id)
+            .order_by(TaskValue.action_date.desc(), TaskValue.id.desc())
+            .all()
+        )
+        return [
+            {
+                "id": row.task_id,
+                "task_id": row.task_id,
+                "task_name": row.task.task_name if row.task else None,
+                "value": int(row.task.value) if row.task else 0,
+                "date": row.action_date.isoformat() if row.action_date else None,
+                "received": bool(row.received),
+            }
+            for row in rows
+        ]
+
     def overview(self) -> dict:
         assignment, person = self._context()
         klass = self.db.get(SchoolClass, assignment.class_id)
@@ -832,6 +853,7 @@ class BoyAccountService(BaseService):
             "attendance": self._attendance_summary(assignment),
             "trips": self._available_trips(assignment, wallet["balance"]),
             "pending_tasks": self._pending_tasks(assignment),
+            "done_tasks": self._done_tasks(assignment),
             "team_standings": team_rows,
         }
 
@@ -963,21 +985,14 @@ class BoyAccountService(BaseService):
     def update_profile(self, data: BoyProfileUpdate) -> dict:
         assignment, person = self._context()
         payload = data.model_dump(exclude_unset=True)
-        if not payload:
-            return {
-                "person_id": person.id,
-                "full_name": person.full_name,
-                "phone": person.phone,
-                "phone_2": person.phone_2,
-                "birth_date": person.birth_date,
-                "zone": person.zone,
-                "address": person.address,
-                "note": person.note,
-            }
-        PersonService(self.db, self.user).update(
-            person.id, PersonUpdate(**payload)
-        )
-        self.db.refresh(person)
+        extra = set(payload) - {"note"}
+        if extra:
+            deny("يمكنك كتابة ملاحظتك فقط. باقي البيانات يعدلها أمين الفصل.")
+        if "note" in payload:
+            PersonService(self.db, self.user).update(
+                person.id, PersonUpdate(note=payload["note"])
+            )
+            self.db.refresh(person)
         return {
             "person_id": person.id,
             "full_name": person.full_name,
