@@ -213,11 +213,11 @@ def _consume_budget(
     """Check the class yearly limit, return the budget id the spend draws from."""
     budget = _get_budget(db, church_id, class_id, service_year_id)
     if budget is None:
-        if is_unrestricted(user) or RoleEnum.ABONA in effective_role_enums(user):
-            return None
+        # Every login (even the super admin) spends from the class balance
+        # set by the stage amin; no balance means no send/charge.
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="لا يوجد حد طايو لهذا الفصل في السنة الحالية. أمين المرحلة يحدده أولًا.",
+            detail="لا يوجد رصيد طايو لهذا الفصل في السنة الحالية. أمين المرحلة يحدده أولًا.",
         )
     used = _budget_used(db, budget.id)
     remaining = budget.limit_amount - used
