@@ -271,7 +271,7 @@ def _due(now: datetime, hour: int) -> bool:
 
 
 def _follow_up_reminder(db: Session, now: datetime) -> None:
-    """Daily: «فصلي بيفكرك تفتقد مجموعتك» - each class, at its own 3pm."""
+    """Daily: «نور بيفكرك تفتقد مجموعتك» - each class, at its own 3pm."""
     if not _due(now, settings.FOLLOW_UP_REMINDER_HOUR):
         return
     users_by_class = _audience_users(db)
@@ -282,7 +282,7 @@ def _follow_up_reminder(db: Session, now: datetime) -> None:
             church_id=church_id,
             kind="followup",
             day=now.date(),
-            title="فصلي بيفكرك",
+            title="نور بيفكرك",
             body="تفتقد مجموعتك - الأولاد مستنينك.",
             link=link,
             class_id=class_id,
@@ -366,7 +366,7 @@ def _birthday_reminder(db: Session, now: datetime) -> None:
             church_id=church_id,
             kind="birthday",
             day=today,
-            title="فصلي بيفكرك - عيد ميلاد",
+            title="نور بيفكرك - عيد ميلاد",
             body=f"عندك ولد عيد ميلاده {' • '.join(parts)}. جهزوا التهنئة.",
             link=BIRTHDAY_LINK.format(class_id),
             class_id=class_id,
@@ -413,7 +413,7 @@ def _wednesday_reminder(db: Session, now: datetime) -> None:
                 church_id=church_id,
                 kind="wednesday",
                 day=now.date(),
-                title=f"فصلي بيفكرك - {body_first}",
+                title=f"نور بيفكرك - {body_first}",
                 body=body,
                 link=link,
                 class_id=class_id,
@@ -457,7 +457,7 @@ def _visit_reminders(db: Session, now: datetime) -> None:
                 church_id=church_id,
                 kind="visit_reminder",
                 day=now.date(),
-                title="فصلي بيفكرك - ميعاد اعتراف",
+                title="نور بيفكرك - ميعاد اعتراف",
                 body=(
                     f"ميعاد اعترافك {label} يوم {request.visit_date} "
                     f"الساعة {request.visit_time:%H:%M}."

@@ -9,7 +9,7 @@ class Settings(BaseSettings):
     """Application settings loaded from environment variables."""
 
     # App Settings
-    APP_NAME: str = "Fasly - Sunday School API"
+    APP_NAME: str = "Nour - Sunday School API"
     APP_VERSION: str = "1.0.0"
     APP_DESCRIPTION: str = (
         "Church Sunday school follow-up: boys, attendance, teachers, follow-ups."
